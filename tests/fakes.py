@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from src.config import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL
-from src.models import NewChunk, NewDocument, StoredDocument
+from src.models import NewChunk, NewDocument, SearchResult, SearchScope, StoredDocument
 
 
 def fake_vector(text: str) -> list[float]:
@@ -111,3 +111,66 @@ class FakeStore:
         if self._error is not None:
             raise self._error
         self.replaced.append((document_id, document, list(chunks)))
+
+
+def make_search_result(**overrides: Any) -> SearchResult:
+    """A :class:`SearchResult` with harmless defaults."""
+    values: dict[str, Any] = {
+        "chunk_id": 1,
+        "document_id": uuid4(),
+        "filename": "guide.pdf",
+        "source_path": "/docs/guide.pdf",
+        "chunk_index": 0,
+        "split_strategy": "paragraph",
+        "page_number": 1,
+        "chunk_text": "Reset your password from the login page.",
+        "cosine_similarity": 0.75,
+    }
+    values.update(overrides)
+    return SearchResult(**values)
+
+
+class FakeSearchStore:
+    """In-memory search store that returns canned results and records calls."""
+
+    def __init__(
+        self,
+        results: Sequence[SearchResult] = (),
+        *,
+        scope: SearchScope | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.results = list(results)
+        self.scope = scope or SearchScope(
+            chunk_count=len(self.results),
+            document_count=len({r.document_id for r in self.results}),
+        )
+        self.count_calls: list[tuple[str, str | None]] = []
+        self.search_calls: list[dict[str, Any]] = []
+        self._error = error
+
+    def count_searchable_chunks(
+        self, embedding_model: str, filename: str | None = None
+    ) -> SearchScope:
+        self.count_calls.append((embedding_model, filename))
+        if self._error is not None:
+            raise self._error
+        return self.scope
+
+    def search_chunks(
+        self,
+        query_embedding: Sequence[float],
+        top_k: int,
+        *,
+        embedding_model: str,
+        filename: str | None = None,
+    ) -> list[SearchResult]:
+        self.search_calls.append(
+            {
+                "query_embedding": list(query_embedding),
+                "top_k": top_k,
+                "embedding_model": embedding_model,
+                "filename": filename,
+            }
+        )
+        return self.results[:top_k]
