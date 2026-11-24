@@ -43,3 +43,19 @@ class EmbeddingError(DocumentPipelineError):
 
 class EmbeddingInputTooLongError(EmbeddingError):
     """An input text exceeds the embedding model's per-input token limit."""
+
+
+class DatabaseOperationError(DocumentPipelineError):
+    """A database query or write failed; any open transaction was rolled back."""
+
+
+class DuplicateDocumentError(DocumentPipelineError):
+    """A duplicate was found and the requested action cannot be applied safely.
+
+    Raised, for example, when ``ask`` is requested without an interactive
+    terminal, or when the replacement target is ambiguous or invalid.
+    """
+
+
+class DocumentNotFoundError(DocumentPipelineError):
+    """The referenced stored document does not exist."""
