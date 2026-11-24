@@ -281,7 +281,7 @@ python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX
 | `EmbeddingInputTooLongError` | (subclass of `EmbeddingError`) Input exceeds the 2,048-token limit |
 | `DuplicateDocumentError` | A duplicate was found and the requested action cannot be applied safely |
 | `DocumentNotFoundError` | A referenced stored document does not exist |
-
+| `SearchValidationError` | Empty query, top-k outside 1-100, or empty filename filter (service API; `search.py` reports these as usage errors, exit 2) |
 
 ### 3.3 Error catalogue
 
@@ -299,7 +299,11 @@ python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX
 | Non-zero `--overlap` with `sentence`/`paragraph` | `overlap applies only to the 'overlap' strategy; it cannot be used with '<strategy>'.` |
 | `--replace-id` without `--on-duplicate replace` | `--replace-id can only be used with --on-duplicate replace` |
 | `--replace-id` not a UUID | `must be a document UUID` |
-
+| `search.py`: `--query` missing | `the following arguments are required: --query` |
+| `search.py`: `--query` empty or whitespace | `argument --query: The search query is empty. Provide some text to search for.` |
+| `search.py`: `--top-k` not an integer | `argument --top-k: must be an integer from 1 to 100 (got 'x')` |
+| `search.py`: `--top-k` outside 1-100 | `argument --top-k: top-k must be an integer from 1 to 100 (got N).` |
+| `search.py`: `--filename` empty or whitespace | `argument --filename: The filename filter is empty. …` |
 
 Effect: nothing read, nothing sent, nothing written.
 
@@ -414,7 +418,25 @@ is lost.
 
 | Case | Output | Exit |
 |---|---|---|
-| Ctrl+C at any point (including at the prompt) | `Interrupted. Any unfinished database transaction was rolled back.` | 130 |
+| `index_documents.py`: Ctrl+C at any point (including at the prompt) | `Interrupted. Any unfinished database transaction was rolled back.` | 130 |
+| `search.py`: Ctrl+C at any point | `Interrupted.` | 130 |
+
+#### I. Search (`search.py`, exit 1; nothing is written)
+
+Stages B (configuration) and C (database connection) apply unchanged.
+Argument errors are in stage A.
+
+| Case | Exception | Message (abridged) |
+|---|---|---|
+| Query over 2,048 tokens | `EmbeddingInputTooLongError` | `Search query has N tokens, above the 2,048-token input limit of gemini-embedding-001. Text is never truncated; use a smaller chunk size (or a shorter query).` |
+| Gemini API failure while embedding the query | `EmbeddingError` | Same formats and retry policy as stage F (`Could not generate embeddings: Gemini API error (…)`) |
+| Invalid query vector from Gemini | `EmbeddingError` | Stage F response-validation messages, or the service guard `The query embedding is invalid (expected 768 finite values); nothing was searched.` |
+| Count or search query fails | `DatabaseOperationError` | `Could not count indexed chunks: database error (<Class>). …` / `Could not search indexed chunks: database error (<Class>). …` |
+| Connection lost during the count or search | `DatabaseConnectionError` | `Could not count indexed chunks: the database connection failed (<Class>). No changes were made.` (or `search indexed chunks`) |
+| Embedder with another model or size (programming error) | `ConfigurationError` | `The embedder must use gemini-embedding-001 with 768 dimensions …` |
+
+Not errors (exit 0, helpful message, no Gemini call): no documents indexed;
+`--filename` matches no chunks. See [1.2](#12-searchpy-semantic-search-across-all-indexed-chunks).
 
 ### 3.4 Internal guards (programming errors)
 
