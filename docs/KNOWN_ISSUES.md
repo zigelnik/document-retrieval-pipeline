@@ -4,7 +4,7 @@ This file tracks known issues in the current implementation: deliberate
 design decisions, accepted limitations, and items deferred to a later
 milestone. It is updated as milestones are completed.
 
-**Last updated:** Milestone 1 (extraction and chunking).
+**Last updated:** Milestone 2 (Gemini embedding integration).
 
 ## Status key
 
@@ -46,7 +46,7 @@ milestone. It is updated as milestones are completed.
 
 | ID | Issue | Impact | Status |
 |---|---|---|---|
-| CHK-1 | **Sizes are measured in characters, not tokens, and `chunk_size` has no upper limit.** | A very large `chunk_size` could exceed Gemini's 2,048-token input limit. | Deferred (M2: validate token count before embedding; never truncate) |
+| CHK-1 | **Sizes are measured in characters, not tokens, and `chunk_size` has no upper limit.** | A very large `chunk_size` can produce chunks above Gemini's 2,048-token input limit. Since M2 such chunks are rejected before embedding (never truncated); see EMB-1. | Intended |
 | CHK-2 | **The `overlap` strategy cuts through sentences.** Windows are aligned only to word boundaries. | Chunks start and end mid-sentence. | Intended (spec) |
 | CHK-3 | **Actual overlap can be slightly smaller than requested.** The next window's start moves forward to the start of a word, so overlap is at most the requested value. A single token longer than `chunk_size` keeps the exact overlap mid-token. | Overlap may be a few characters short. | Intended |
 | CHK-4 | **The sentence splitter is a rule-based heuristic (English-oriented).** Confirmed misses: `Plan B. Next` is not split (treated as an initial); a sentence starting with a lower-case word (`iOS is ...`) is not split; a line without ending punctuation followed by a single newline merges into the next sentence; ambiguous abbreviations (`No.`, `St.`) never end a sentence. | Occasional sentences merged in one unit; sentence chunks may be slightly larger or less clean. Chunk size limits are still enforced. | Limitation |
@@ -55,6 +55,19 @@ milestone. It is updated as milestones are completed.
 | CHK-7 | **Pieces of an oversized sentence stand alone.** A sentence longer than `chunk_size` is split at word boundaries, and its last piece may be short. | Occasional small chunks. | Limitation |
 | CHK-8 | **With `paragraph`, the last sentences of an oversized paragraph may be packed together with the next paragraph.** | One chunk can hold the end of one paragraph and the start of the next. Boundaries still fall on sentence or paragraph ends. | Intended |
 | CHK-9 | **`sentence` and `paragraph` reject any overlap other than 0.** | The CLI must not pass the default `--overlap 200` for those strategies. | Intended (spec); CLI handling Deferred (M3) |
+
+## Embeddings (`src/embeddings.py`)
+
+| ID | Issue | Impact | Status |
+|---|---|---|---|
+| EMB-1 | **Over-limit input is rejected, not re-split.** A chunk or query above 2,048 tokens raises `EmbeddingInputTooLongError` before any embedding request. | One oversized chunk fails the whole document; the user must choose a smaller chunk size. The Gemini Developer API itself would silently truncate such input (verified live), so it is never sent. | Intended (spec: reject or split) |
+| EMB-2 | **The token check relies on a local upper bound.** Text whose UTF-8 byte length (also measured after NFKC normalization) plus a margin of 8 fits within 2,048 is accepted without a `countTokens` request; only longer text is counted by the API, one request per text, because `countTokens` returns a single total for a list. The bound assumes the tokenizer emits at most one token per UTF-8 byte, which held for every sample measured but is not a documented guarantee. | Typical 1,000-character chunks need no extra request. Non-Latin text (3 bytes per character) reaches the API count sooner. | Limitation |
+| EMB-3 | **`countTokens` includes about one request-overhead token, compared with the limit as-is.** | Text of exactly 2,048 content tokens is rejected. Conservative by one token. | Intended |
+| EMB-4 | **Retries use the SDK's `HttpRetryOptions`:** 5 attempts with about 4, 8, 16, 32 seconds of backoff plus jitter, only for HTTP 408/429/5xx and connection errors/timeouts. The API's suggested `retryDelay` is not read. | A run blocked by rate limits waits about a minute before failing. On the free tier, a 100-text batch hit a per-minute 429 during development and succeeded shortly after. | Limitation |
+| EMB-5 | **`embed_documents` is all-or-nothing.** If a later batch fails, the earlier batches' vectors are discarded. | API quota already used for those batches is wasted, but no partial result can reach the database. | Intended (spec) |
+| EMB-6 | **Vectors are not L2-normalized.** At 768 dimensions `gemini-embedding-001` returns non-unit vectors (an observed norm was about 0.58). | None for cosine distance, which ignores length. Inner-product search would need normalization. | Intended |
+| EMB-7 | **The optional `title` field for `RETRIEVAL_DOCUMENT` is not sent.** | The filename is not used as embedding context; possible small retrieval-quality gain left unused. | Intended (MVP scope) |
+| EMB-8 | **Live API tests are opt-in** (`RUN_LIVE_GEMINI_TESTS=1 pytest -m live_gemini`). | A default test run does not exercise the real API. | Intended (unit tests must not use the network) |
 
 ## Project and environment
 
@@ -65,6 +78,7 @@ milestone. It is updated as milestones are completed.
 | ENV-3 | **Changes to `db/init.sql` do not migrate an existing database volume.** The script runs only on first initialization; it is idempotent and can be re-applied manually. | Schema changes need a deliberate migration. `docker compose down -v` deletes all data. | Intended (spec) |
 | ENV-4 | **Regenerated DOCX fixtures are not byte-identical**, because python-docx stores timestamps. | `git status` shows them as modified after running the generator. | Intended |
 | ENV-5 | **Database integration tests skip (not fail) when PostgreSQL is unavailable.** | A run without the database can look green; check the skip count. | Intended |
+| ENV-6 | **`google-genai` is pinned to `>=3.6,<4`.** Only 3.6.1 was verified. The SDK transport tests inject an `httpx2` client (or `httpx`, used by older SDKs) with an in-memory transport. | A future SDK that changes its HTTP layer may need test updates. | Limitation |
 
 ---
 

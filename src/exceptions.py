@@ -35,3 +35,11 @@ class NoExtractableTextError(DocumentPipelineError):
 
 class ChunkingValidationError(DocumentPipelineError):
     """The chunking strategy or its size/overlap settings are invalid."""
+
+
+class EmbeddingError(DocumentPipelineError):
+    """Embeddings could not be generated or the returned vectors are invalid."""
+
+
+class EmbeddingInputTooLongError(EmbeddingError):
+    """An input text exceeds the embedding model's per-input token limit."""

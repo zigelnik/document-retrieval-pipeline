@@ -92,28 +92,28 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 
 ## Milestone 2 - Gemini embedding integration
 
-**Status:** [ ] Not started
+**Status:** [x] Complete and verified
 
 **Goal:** Generate and validate document/query embeddings through the official Gemini SDK.
 
 ### Tasks
 
-- [ ] Implement `embeddings.py` using `google-genai`.
-- [ ] Configure `gemini-embedding-001`, 768 dimensions, and document/query task types.
-- [ ] Validate per-input token limit (2,048 tokens); split or reject oversized input instead of allowing silent truncation.
-- [ ] Implement bounded batching if supported by the current SDK/API limits; preserve input/output ordering.
-- [ ] Validate embedding count, dimensions, and finite numeric values.
-- [ ] Add limited retry/backoff for transient errors only.
-- [ ] Add unit tests with a fake/mock Gemini client.
+- [x] Implement `embeddings.py` using `google-genai`.
+- [x] Configure `gemini-embedding-001`, 768 dimensions, and document/query task types.
+- [x] Validate per-input token limit (2,048 tokens); split or reject oversized input instead of allowing silent truncation. (Oversized input is rejected.)
+- [x] Implement bounded batching if supported by the current SDK/API limits; preserve input/output ordering.
+- [x] Validate embedding count, dimensions, and finite numeric values.
+- [x] Add limited retry/backoff for transient errors only. (Uses the SDK's built-in `HttpRetryOptions`.)
+- [x] Add unit tests with a fake/mock Gemini client.
 
 ### Acceptance criteria
 
-- [ ] Document chunks use `RETRIEVAL_DOCUMENT`.
-- [ ] Search queries use `RETRIEVAL_QUERY`.
-- [ ] Both use exactly the same model and 768 dimensions.
-- [ ] No live API request occurs during unit tests.
-- [ ] Invalid dimensions, missing embeddings, and API failures raise controlled exceptions.
-- [ ] No text is silently truncated to fit model limits.
+- [x] Document chunks use `RETRIEVAL_DOCUMENT`.
+- [x] Search queries use `RETRIEVAL_QUERY`.
+- [x] Both use exactly the same model and 768 dimensions.
+- [x] No live API request occurs during unit tests.
+- [x] Invalid dimensions, missing embeddings, and API failures raise controlled exceptions.
+- [x] No text is silently truncated to fit model limits.
 
 ### Agent prompt
 
