@@ -1,6 +1,8 @@
 """Tests for the single-file indexing service.
 
 Unit tests use a fake store and a fake embedder: no network, no database.
+Tests marked ``integration`` use the real PostgreSQL repository (Docker
+Compose database) with the fake embedder; they skip when it is unavailable.
 """
 
 from __future__ import annotations
@@ -9,11 +11,13 @@ import hashlib
 import itertools
 from collections.abc import Callable
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+import psycopg
 import pytest
 
 from src.config import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL
+from src.database import PostgresDocumentRepository
 from src.duplicate_detector import MatchReason, compute_content_hash
 from src.exceptions import (
     ChunkingValidationError,
@@ -431,3 +435,160 @@ def test_policy_may_be_given_as_plain_string() -> None:
     result = service.index_file(SAMPLE_PDF, PARAGRAPH, on_duplicate="replace")  # type: ignore[arg-type]
     assert result.status is IndexingStatus.REPLACED
     assert store.replaced[0][0] == existing.id
+
+
+# --- Integration: service + PostgreSQL repository --------------------------------------
+
+
+def _snapshot(conn: psycopg.Connection, document_id: UUID) -> tuple[object, list[tuple]]:
+    document = conn.execute(
+        "SELECT id, filename, source_path, file_hash, content_hash, split_strategy, "
+        "chunk_size, overlap, created_at, updated_at FROM documents WHERE id = %s",
+        (document_id,),
+    ).fetchone()
+    chunks = conn.execute(
+        "SELECT id, chunk_index, chunk_text, split_strategy, filename "
+        "FROM document_chunks WHERE document_id = %s ORDER BY chunk_index",
+        (document_id,),
+    ).fetchall()
+    return document, chunks
+
+
+def _unique_paragraphs() -> list[str]:
+    token = uuid4().hex
+    return [
+        f"Integration test document {token}.",
+        "The VPN client must be restarted after every configuration change. " * 3,
+        "Passwords expire every ninety days and must be reset from the portal. " * 3,
+    ]
+
+
+def _db_service(conn: psycopg.Connection, embedder: FakeEmbedder | None = None) -> IndexingService:
+    return IndexingService(PostgresDocumentRepository(conn), embedder or FakeEmbedder())
+
+
+@pytest.mark.integration
+def test_integration_index_creates_document_and_all_chunks(db_conn, make_docx) -> None:
+    path = make_docx("guide.docx", _unique_paragraphs())
+    result = _db_service(db_conn).index_file(path, ChunkSettings("sentence", 200, 0))
+
+    document, chunks = _snapshot(db_conn, result.document_id)
+    assert document is not None
+    assert document[2] == str(path.resolve())
+    assert len(chunks) == result.chunk_count > 1
+    assert [c[1] for c in chunks] == list(range(len(chunks)))
+    assert {c[3] for c in chunks} == {"sentence"}
+    assert {c[4] for c in chunks} == {"guide.docx"}
+    count = db_conn.execute(
+        "SELECT COUNT(*) FROM documents WHERE source_path = %s", (str(path.resolve()),)
+    ).fetchone()[0]
+    assert count == 1
+
+
+@pytest.mark.integration
+def test_integration_rerun_skip_and_ask_leave_database_unchanged(db_conn, make_docx) -> None:
+    path = make_docx("guide.docx", _unique_paragraphs())
+    service = _db_service(db_conn)
+    result = service.index_file(path, PARAGRAPH)
+    before = _snapshot(db_conn, result.document_id)
+
+    skipped = service.index_file(path, PARAGRAPH, on_duplicate=DuplicatePolicy.SKIP)
+    assert skipped.status is IndexingStatus.SKIPPED
+    assert set(skipped.candidates[0].reasons) == set(MatchReason)
+    with pytest.raises(DuplicateDocumentError):
+        service.index_file(path, PARAGRAPH, on_duplicate=DuplicatePolicy.ASK)
+
+    assert _snapshot(db_conn, result.document_id) == before
+
+
+@pytest.mark.integration
+def test_integration_replace_with_new_strategy_replaces_chunks(db_conn, make_docx) -> None:
+    path = make_docx("guide.docx", _unique_paragraphs())
+    service = _db_service(db_conn)
+    first = service.index_file(path, ChunkSettings("sentence", 150, 0))
+    old_document, old_chunks = _snapshot(db_conn, first.document_id)
+
+    second = service.index_file(
+        path, ChunkSettings("overlap", 300, 50), on_duplicate=DuplicatePolicy.REPLACE
+    )
+
+    assert second.status is IndexingStatus.REPLACED
+    assert second.document_id == first.document_id
+    new_document, new_chunks = _snapshot(db_conn, first.document_id)
+    assert new_document[5:8] == ("overlap", 300, 50)
+    assert new_document[8] == old_document[8]  # created_at kept
+    assert new_document[9] > old_document[9]  # updated_at advanced
+    assert len(new_chunks) == second.chunk_count
+    assert {c[3] for c in new_chunks} == {"overlap"}
+    assert not {c[0] for c in old_chunks} & {c[0] for c in new_chunks}
+
+
+@pytest.mark.integration
+def test_integration_whitespace_variant_detected_in_database(db_conn, make_docx) -> None:
+    paragraphs = _unique_paragraphs()
+    original = make_docx("original.docx", paragraphs)
+    variant = make_docx("variant.docx", ["  ".join(paragraphs) + "   "])
+    service = _db_service(db_conn)
+    first = service.index_file(original, PARAGRAPH)
+
+    result = service.index_file(variant, PARAGRAPH, on_duplicate=DuplicatePolicy.SKIP)
+
+    assert result.status is IndexingStatus.SKIPPED
+    [candidate] = result.candidates
+    assert candidate.document.id == first.document_id
+    assert candidate.reasons == (MatchReason.CONTENT_HASH,)
+
+
+@pytest.mark.integration
+def test_integration_embedding_failure_changes_nothing(db_conn, make_docx) -> None:
+    path = make_docx("guide.docx", _unique_paragraphs())
+    first = _db_service(db_conn).index_file(path, PARAGRAPH)
+    before = _snapshot(db_conn, first.document_id)
+
+    failing = _db_service(db_conn, FakeEmbedder(error=EmbeddingError("503 UNAVAILABLE")))
+    with pytest.raises(EmbeddingError):
+        failing.index_file(path, ChunkSettings("sentence", 100, 0), on_duplicate=DuplicatePolicy.REPLACE)
+    assert _snapshot(db_conn, first.document_id) == before
+
+    new_path = make_docx("new.docx", _unique_paragraphs())
+    with pytest.raises(EmbeddingError):
+        failing.index_file(new_path, PARAGRAPH)
+    count = db_conn.execute(
+        "SELECT COUNT(*) FROM documents WHERE source_path = %s", (str(new_path.resolve()),)
+    ).fetchone()[0]
+    assert count == 0
+
+
+@pytest.mark.integration
+def test_integration_sql_failure_during_replace_rolls_back(
+    db_conn, make_docx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = make_docx("guide.docx", _unique_paragraphs())
+    service = _db_service(db_conn)
+    first = service.index_file(path, PARAGRAPH)
+    before = _snapshot(db_conn, first.document_id)
+
+    original_insert = PostgresDocumentRepository._insert_chunks
+
+    def insert_then_fail(cur, document, chunks, **kwargs):
+        original_insert(cur, document, chunks, **kwargs)  # update + delete + inserts done
+        cur.execute("SELECT 1 / 0")  # then a real SQL error in the same transaction
+
+    monkeypatch.setattr(PostgresDocumentRepository, "_insert_chunks", staticmethod(insert_then_fail))
+    with pytest.raises(DatabaseOperationError, match="rolled back"):
+        service.index_file(
+            path, ChunkSettings("sentence", 100, 0), on_duplicate=DuplicatePolicy.REPLACE
+        )
+
+    assert _snapshot(db_conn, first.document_id) == before
+
+    new_path = make_docx("new.docx", _unique_paragraphs())
+    with pytest.raises(DatabaseOperationError):
+        service.index_file(new_path, PARAGRAPH)
+    leftovers = db_conn.execute(
+        "SELECT COUNT(*) FROM document_chunks WHERE filename = %s", ("new.docx",)
+    ).fetchone()[0]
+    documents = db_conn.execute(
+        "SELECT COUNT(*) FROM documents WHERE source_path = %s", (str(new_path.resolve()),)
+    ).fetchone()[0]
+    assert (documents, leftovers) == (0, 0)
