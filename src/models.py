@@ -126,3 +126,33 @@ class StoredDocument:
     created_at: datetime
     updated_at: datetime
     chunk_count: int
+
+
+# --- Search models -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SearchScope:
+    """How many stored chunks (and their documents) a search runs over."""
+
+    chunk_count: int
+    document_count: int
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    """One ranked chunk returned by semantic search.
+
+    ``cosine_similarity`` is ``1 - cosine distance`` between the query vector
+    and the chunk vector: 1 means the same direction, 0 unrelated, -1 opposite.
+    """
+
+    chunk_id: int
+    document_id: UUID
+    filename: str
+    source_path: str
+    chunk_index: int
+    split_strategy: str
+    page_number: int | None
+    chunk_text: str
+    cosine_similarity: float
