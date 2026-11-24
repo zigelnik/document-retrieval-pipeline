@@ -90,9 +90,10 @@ pytest -m "not integration" # unit tests only; no database or Gemini key needed
 pytest -m integration       # database integration tests; requires `docker compose up -d`
 ```
 
-Integration tests use the database configured by `POSTGRES_URL`. They only
-create documents under the pytest temporary directory and delete them after
-each test.
+Integration tests use the database configured by `POSTGRES_URL`. Indexing
+tests only create documents under the pytest temporary directory and delete
+them after each test; search tests run on private temporary copies of the
+tables, so they never read or change existing documents.
 
 Unit tests never call the Gemini API; the embedding client is mocked. Optional
 live tests send a few short synthetic texts to the real Gemini API (uses API
@@ -101,3 +102,8 @@ quota) and are skipped unless explicitly enabled:
 ```bash
 RUN_LIVE_GEMINI_TESTS=1 pytest -m live_gemini      # PowerShell: $env:RUN_LIVE_GEMINI_TESTS="1"; pytest -m live_gemini
 ```
+
+The live tests include a known-answer search evaluation
+(`tests/test_search_live.py`, which also needs the database): it indexes the
+synthetic corpus in `tests/fixtures/search_corpus/` and checks that nine
+paraphrased queries each rank the expected section first.
