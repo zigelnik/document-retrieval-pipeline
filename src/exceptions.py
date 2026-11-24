@@ -59,3 +59,7 @@ class DuplicateDocumentError(DocumentPipelineError):
 
 class DocumentNotFoundError(DocumentPipelineError):
     """The referenced stored document does not exist."""
+
+
+class SearchValidationError(DocumentPipelineError):
+    """A search request is invalid: empty query, top-k out of range, or empty filename."""
