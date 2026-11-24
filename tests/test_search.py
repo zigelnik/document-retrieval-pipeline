@@ -1,16 +1,22 @@
-"""Tests for semantic search: request validation and the search service.
+"""Tests for semantic search: validation, the search service, and the pgvector query.
 
-Unit tests use a fake embedder and store: no network and no database.
+Unit tests use a fake embedder and store: no network and no database. Tests
+marked ``integration`` run the real SQL against the Docker Compose database,
+on private temporary copies of the tables (``isolated_db_conn``), so results
+never include, and never change, documents already in the database.
 """
 
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from uuid import uuid4
 
+import psycopg
 import pytest
 
 from src.config import DEFAULT_TOP_K, EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, MAX_TOP_K
+from src.database import PostgresDocumentRepository
 from src.embeddings import DOCUMENT_TASK_TYPE, QUERY_TASK_TYPE
 from src.exceptions import (
     ConfigurationError,
@@ -18,7 +24,8 @@ from src.exceptions import (
     EmbeddingError,
     SearchValidationError,
 )
-from src.models import SearchScope
+from src.indexing_service import ChunkSettings, IndexingService
+from src.models import NewChunk, NewDocument, SearchScope
 from src.search_service import (
     SearchService,
     validate_filename,
@@ -213,3 +220,224 @@ def test_query_and_documents_use_same_model_and_dimensions_with_gemini_adapter()
         == document_call["config"].output_dimensionality
         == EMBEDDING_DIMENSIONS
     )
+
+
+# --- Integration: real pgvector SQL on isolated tables ----------------------------
+
+
+def _direction(*weights: float) -> list[float]:
+    """A 768-dimensional vector whose first components are ``weights``."""
+    return [*weights, *([0.0] * (EMBEDDING_DIMENSIONS - len(weights)))]
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    return dot / (math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b)))
+
+
+QUERY = _direction(1.0, 0.0)
+
+
+def _store_document(
+    repo: PostgresDocumentRepository,
+    tmp_path: Path,
+    name: str,
+    vectors: list[list[float]],
+    *,
+    model: str = EMBEDDING_MODEL,
+    strategy: str = "paragraph",
+) -> NewDocument:
+    document = NewDocument(
+        id=uuid4(),
+        filename=name,
+        source_path=str(tmp_path.resolve() / name),
+        file_hash=uuid4().hex * 2,
+        content_hash=uuid4().hex * 2,
+        file_size_bytes=100,
+        split_strategy=strategy,
+        chunk_size=500,
+        overlap=0,
+        embedding_model=model,
+        embedding_dimensions=EMBEDDING_DIMENSIONS,
+    )
+    chunks = [
+        NewChunk(
+            chunk_index=i,
+            text=f"{name} chunk {i}",
+            embedding=vector,
+            page_number=i + 1 if name.endswith(".pdf") else None,
+        )
+        for i, vector in enumerate(vectors)
+    ]
+    repo.insert_document(document, chunks)
+    return document
+
+
+@pytest.fixture
+def corpus(isolated_db_conn: psycopg.Connection, tmp_path: Path):
+    """Three documents whose chunk vectors have known cosine similarity to QUERY."""
+    repo = PostgresDocumentRepository(isolated_db_conn)
+    documents = {
+        "a.docx": _store_document(
+            repo, tmp_path, "a.docx", [_direction(1, 0), _direction(0, 1)]  # 1.0, 0.0
+        ),
+        "b.pdf": _store_document(
+            repo, tmp_path, "b.pdf", [_direction(1, 1), _direction(-1, 0)],  # 0.707, -1.0
+            strategy="sentence",
+        ),
+        "c.docx": _store_document(
+            repo, tmp_path, "c.docx", [_direction(1, 2), _direction(1, 3), _direction(1, 4)],
+        ),  # 0.447, 0.316, 0.243
+    }
+    return repo, documents
+
+
+@pytest.mark.integration
+def test_integration_empty_database_returns_no_results_without_embedding(
+    isolated_db_conn: psycopg.Connection,
+) -> None:
+    embedder = FakeEmbedder()
+    service = SearchService(PostgresDocumentRepository(isolated_db_conn), embedder)
+
+    response = service.search("anything at all")
+
+    assert response.results == ()
+    assert response.scope == SearchScope(0, 0)
+    assert embedder.query_calls == []
+
+
+@pytest.mark.integration
+def test_integration_results_ranked_by_cosine_similarity_across_documents(corpus) -> None:
+    repo, documents = corpus
+    service = SearchService(repo, FakeEmbedder(query_vector=QUERY))
+
+    response = service.search("query", top_k=10)
+
+    ranked = [(r.filename, r.chunk_index) for r in response.results]
+    assert ranked == [
+        ("a.docx", 0), ("b.pdf", 0), ("c.docx", 0), ("c.docx", 1),
+        ("c.docx", 2), ("a.docx", 1), ("b.pdf", 1),
+    ]
+    assert response.scope == SearchScope(chunk_count=7, document_count=3)
+    # Similarity is 1 - cosine distance, matching an independent computation.
+    expected_vectors = [
+        _direction(1, 0), _direction(1, 1), _direction(1, 2), _direction(1, 3),
+        _direction(1, 4), _direction(0, 1), _direction(-1, 0),
+    ]
+    for result, vector in zip(response.results, expected_vectors):
+        assert result.cosine_similarity == pytest.approx(_cosine(QUERY, vector), abs=1e-6)
+    similarities = [r.cosine_similarity for r in response.results]
+    assert similarities == sorted(similarities, reverse=True)
+    assert similarities[0] == pytest.approx(1.0) and similarities[-1] == pytest.approx(-1.0)
+
+
+@pytest.mark.integration
+def test_integration_result_carries_identifiers_and_metadata(corpus, tmp_path: Path) -> None:
+    repo, documents = corpus
+    service = SearchService(repo, FakeEmbedder(query_vector=_direction(1, 1)))
+
+    top = service.search("query", top_k=1).results[0]
+
+    b = documents["b.pdf"]
+    assert top.document_id == b.id
+    assert (top.filename, top.source_path) == ("b.pdf", str(tmp_path.resolve() / "b.pdf"))
+    assert (top.chunk_index, top.split_strategy, top.page_number) == (0, "sentence", 1)
+    assert top.chunk_text == "b.pdf chunk 0"
+    assert isinstance(top.chunk_id, int)
+    assert top.cosine_similarity == pytest.approx(1.0)
+
+
+@pytest.mark.integration
+def test_integration_default_top_k_is_five(corpus) -> None:
+    repo, _ = corpus
+    response = SearchService(repo, FakeEmbedder(query_vector=QUERY)).search("query")
+    assert len(response.results) == DEFAULT_TOP_K == 5
+    assert response.scope.chunk_count == 7
+
+
+@pytest.mark.integration
+def test_integration_top_k_limits_results(corpus) -> None:
+    repo, _ = corpus
+    response = SearchService(repo, FakeEmbedder(query_vector=QUERY)).search("query", top_k=2)
+    assert [(r.filename, r.chunk_index) for r in response.results] == [("a.docx", 0), ("b.pdf", 0)]
+
+
+@pytest.mark.integration
+def test_integration_filename_filter_is_case_insensitive_exact_match(corpus) -> None:
+    repo, documents = corpus
+    service = SearchService(repo, FakeEmbedder(query_vector=QUERY))
+
+    response = service.search("query", top_k=10, filename="C.DOCX")
+
+    assert {r.document_id for r in response.results} == {documents["c.docx"].id}
+    assert [r.chunk_index for r in response.results] == [0, 1, 2]
+    assert response.scope == SearchScope(chunk_count=3, document_count=1)
+    # A partial name is not a match.
+    assert service.search("query", filename="c").results == ()
+
+
+@pytest.mark.integration
+def test_integration_unknown_filename_returns_nothing_without_embedding(corpus) -> None:
+    repo, _ = corpus
+    embedder = FakeEmbedder(query_vector=QUERY)
+
+    response = SearchService(repo, embedder).search("query", filename="missing.docx")
+
+    assert response.results == ()
+    assert response.scope == SearchScope(0, 0)
+    assert embedder.query_calls == []
+
+
+@pytest.mark.integration
+def test_integration_filename_is_bound_as_a_parameter(corpus) -> None:
+    repo, _ = corpus
+    service = SearchService(repo, FakeEmbedder(query_vector=QUERY))
+
+    for hostile in ("x' OR '1'='1", "a.docx'; DROP TABLE documents; --", "%", "a.docx%"):
+        assert service.search("query", filename=hostile).results == ()
+
+    assert len(service.search("query", top_k=10).results) == 7  # table intact
+
+
+@pytest.mark.integration
+def test_integration_chunks_from_another_embedding_model_are_not_compared(
+    corpus, tmp_path: Path
+) -> None:
+    repo, _ = corpus
+    _store_document(repo, tmp_path, "legacy.docx", [QUERY], model="text-embedding-004")
+
+    response = SearchService(repo, FakeEmbedder(query_vector=QUERY)).search("query", top_k=10)
+
+    assert "legacy.docx" not in {r.filename for r in response.results}
+    assert response.scope == SearchScope(chunk_count=7, document_count=3)
+
+
+@pytest.mark.integration
+def test_integration_indexed_document_is_found_by_search(
+    isolated_db_conn: psycopg.Connection, make_docx
+) -> None:
+    """End to end with fakes: index a DOCX with the indexing service, then search it."""
+    repo = PostgresDocumentRepository(isolated_db_conn)
+    path = make_docx(
+        "guide.docx",
+        [
+            "Password reset. Use the Forgot password link on the login page.",
+            "VPN troubleshooting. Restart the VPN client and check your network.",
+        ],
+    )
+    indexed = IndexingService(repo, FakeEmbedder()).index_file(
+        path, ChunkSettings("paragraph", 80, 0)
+    )
+    first_chunk = "Password reset. Use the Forgot password link on the login page."
+    second_chunk = "VPN troubleshooting. Restart the VPN client and check your network."
+    assert indexed.chunk_count == 2
+    assert fake_vector(first_chunk) != fake_vector(second_chunk)  # ranking is decidable
+
+    response = SearchService(
+        repo, FakeEmbedder(query_vector=fake_vector(second_chunk))
+    ).search("vpn", top_k=10)
+
+    assert response.scope == SearchScope(chunk_count=indexed.chunk_count, document_count=1)
+    top = response.results[0]
+    assert (top.document_id, top.chunk_text) == (indexed.document_id, second_chunk)
+    assert top.cosine_similarity == pytest.approx(1.0)
