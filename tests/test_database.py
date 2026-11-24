@@ -6,10 +6,14 @@ Compose database (``docker compose up -d``) and skip when it is unavailable.
 
 from __future__ import annotations
 
+from pathlib import Path
+from uuid import UUID, uuid4
+
 import psycopg
 import pytest
 
 from src import database
+from src.config import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL
 from src.database import (
     DatabaseHealth,
     PostgresDocumentRepository,
@@ -21,7 +25,9 @@ from src.exceptions import (
     ConfigurationError,
     DatabaseConnectionError,
     DatabaseOperationError,
+    DocumentNotFoundError,
 )
+from src.models import NewChunk, NewDocument
 
 SECRET_URL = "postgresql://user:s3cret-pw@localhost:5432/db"
 
@@ -167,3 +173,182 @@ def test_schema_matches_spec(postgres_url: str) -> None:
 def test_check_health_reuses_open_connection(postgres_url: str) -> None:
     with connect(postgres_url) as conn:
         assert check_health(conn).is_healthy
+
+
+# --- Repository integration tests -------------------------------------------
+
+
+def _new_document(tmp_path: Path, name: str = "doc.pdf", **overrides) -> NewDocument:
+    values = {
+        "id": uuid4(),
+        "filename": name,
+        "source_path": str(tmp_path.resolve() / name),
+        "file_hash": uuid4().hex * 2,
+        "content_hash": uuid4().hex * 2,
+        "file_size_bytes": 1234,
+        "split_strategy": "paragraph",
+        "chunk_size": 1000,
+        "overlap": 0,
+        "embedding_model": EMBEDDING_MODEL,
+        "embedding_dimensions": EMBEDDING_DIMENSIONS,
+    }
+    values.update(overrides)
+    return NewDocument(**values)
+
+
+def _chunks(count: int, *, prefix: str = "chunk", page_number: int | None = 1) -> list[NewChunk]:
+    return [
+        NewChunk(
+            chunk_index=i,
+            text=f"{prefix} {i} text",
+            embedding=[(i + 1) / 10.0] * EMBEDDING_DIMENSIONS,
+            page_number=page_number,
+            metadata={"start_char": i * 10, "end_char": i * 10 + 9},
+        )
+        for i in range(count)
+    ]
+
+
+def _rows(conn: psycopg.Connection, document_id: UUID) -> tuple[tuple | None, list[tuple]]:
+    document = conn.execute(
+        "SELECT filename, source_path, file_hash, content_hash, split_strategy, chunk_size, "
+        "overlap, created_at, updated_at FROM documents WHERE id = %s",
+        (document_id,),
+    ).fetchone()
+    chunks = conn.execute(
+        "SELECT id, chunk_index, chunk_text, filename, split_strategy, page_number, metadata "
+        "FROM document_chunks WHERE document_id = %s ORDER BY chunk_index",
+        (document_id,),
+    ).fetchall()
+    return document, chunks
+
+
+@pytest.mark.integration
+def test_insert_document_stores_document_and_all_chunks(db_conn, tmp_path: Path) -> None:
+    repo = PostgresDocumentRepository(db_conn)
+    document = _new_document(tmp_path)
+    repo.insert_document(document, _chunks(3))
+
+    row, chunks = _rows(db_conn, document.id)
+    assert row[:7] == (
+        document.filename, document.source_path, document.file_hash,
+        document.content_hash, "paragraph", 1000, 0,
+    )
+    assert [c[1] for c in chunks] == [0, 1, 2]
+    assert [c[2] for c in chunks] == ["chunk 0 text", "chunk 1 text", "chunk 2 text"]
+    assert {c[3] for c in chunks} == {"doc.pdf"}
+    assert {c[4] for c in chunks} == {"paragraph"}
+    assert chunks[1][5] == 1
+    assert chunks[1][6] == {"start_char": 10, "end_char": 19}
+
+    embedding = db_conn.execute(
+        "SELECT embedding::text FROM document_chunks WHERE document_id = %s AND chunk_index = 2",
+        (document.id,),
+    ).fetchone()[0]
+    values = [float(v) for v in embedding.strip("[]").split(",")]
+    assert len(values) == EMBEDDING_DIMENSIONS
+    assert values[0] == pytest.approx(0.3)
+
+
+@pytest.mark.integration
+def test_find_duplicate_candidates_matches_path_or_either_hash(db_conn, tmp_path: Path) -> None:
+    repo = PostgresDocumentRepository(db_conn)
+    document = _new_document(tmp_path)
+    repo.insert_document(document, _chunks(2))
+    unrelated = (str(tmp_path.resolve() / "none.pdf"), "0" * 64, "0" * 64)
+
+    by_path = repo.find_duplicate_candidates(document.source_path, "0" * 64, "0" * 64)
+    by_file = repo.find_duplicate_candidates(unrelated[0], document.file_hash, "0" * 64)
+    by_text = repo.find_duplicate_candidates(unrelated[0], "0" * 64, document.content_hash)
+
+    for found in (by_path, by_file, by_text):
+        [stored] = found
+        assert stored.id == document.id
+        assert stored.chunk_count == 2
+        assert stored.created_at is not None
+    assert repo.find_duplicate_candidates(*unrelated) == []
+
+
+@pytest.mark.integration
+def test_replace_document_keeps_id_and_replaces_chunks(db_conn, tmp_path: Path) -> None:
+    repo = PostgresDocumentRepository(db_conn)
+    original = _new_document(tmp_path)
+    repo.insert_document(original, _chunks(3))
+    old_row, old_chunks = _rows(db_conn, original.id)
+
+    replacement = _new_document(
+        tmp_path, "moved.pdf", split_strategy="overlap", chunk_size=500, overlap=50
+    )
+    repo.replace_document(original.id, replacement, _chunks(2, prefix="new", page_number=None))
+
+    row, chunks = _rows(db_conn, original.id)
+    assert row[:7] == (
+        "moved.pdf", replacement.source_path, replacement.file_hash,
+        replacement.content_hash, "overlap", 500, 50,
+    )
+    assert row[7] == old_row[7]  # created_at kept
+    assert row[8] > old_row[8]  # updated_at advanced
+    assert [c[2] for c in chunks] == ["new 0 text", "new 1 text"]
+    assert {c[3] for c in chunks} == {"moved.pdf"}
+    assert {c[4] for c in chunks} == {"overlap"}
+    assert {c[5] for c in chunks} == {None}
+    assert not {c[0] for c in old_chunks} & {c[0] for c in chunks}
+    exists = db_conn.execute(
+        "SELECT COUNT(*) FROM documents WHERE id = %s", (replacement.id,)
+    ).fetchone()[0]
+    assert exists == 0  # the replacement's own id is not used
+
+
+@pytest.mark.integration
+def test_failed_replace_rolls_back_to_previous_version(db_conn, tmp_path: Path) -> None:
+    repo = PostgresDocumentRepository(db_conn)
+    original = _new_document(tmp_path)
+    repo.insert_document(original, _chunks(3))
+    before = _rows(db_conn, original.id)
+
+    # The last chunk violates CHECK (page_number > 0) after the document UPDATE,
+    # the chunk DELETE, and the first chunk INSERTs have already executed.
+    bad_chunks = _chunks(2, prefix="new") + _chunks(3, prefix="bad", page_number=0)[2:]
+    replacement = _new_document(tmp_path, "moved.pdf", split_strategy="sentence")
+
+    with pytest.raises(DatabaseOperationError, match="rolled back"):
+        repo.replace_document(original.id, replacement, bad_chunks)
+
+    assert _rows(db_conn, original.id) == before
+
+
+@pytest.mark.integration
+def test_failed_insert_leaves_no_document_or_partial_chunks(db_conn, tmp_path: Path) -> None:
+    repo = PostgresDocumentRepository(db_conn)
+    document = _new_document(tmp_path)
+    chunks = _chunks(3)
+    chunks[2] = NewChunk(2, "   ", chunks[2].embedding, 1)  # violates CHECK (BTRIM(text) <> '')
+
+    with pytest.raises(DatabaseOperationError):
+        repo.insert_document(document, chunks)
+
+    assert _rows(db_conn, document.id) == (None, [])
+
+
+@pytest.mark.integration
+def test_insert_with_existing_source_path_is_rejected(db_conn, tmp_path: Path) -> None:
+    repo = PostgresDocumentRepository(db_conn)
+    first = _new_document(tmp_path)
+    repo.insert_document(first, _chunks(2))
+    before = _rows(db_conn, first.id)
+
+    second = _new_document(tmp_path)  # same name -> same source path, new id
+    with pytest.raises(DatabaseOperationError, match="same source path"):
+        repo.insert_document(second, _chunks(1))
+
+    assert _rows(db_conn, first.id) == before
+    assert _rows(db_conn, second.id) == (None, [])
+
+
+@pytest.mark.integration
+def test_replace_missing_document_raises_not_found(db_conn, tmp_path: Path) -> None:
+    repo = PostgresDocumentRepository(db_conn)
+    missing = uuid4()
+    with pytest.raises(DocumentNotFoundError, match=str(missing)):
+        repo.replace_document(missing, _new_document(tmp_path), _chunks(1))
+    assert _rows(db_conn, missing) == (None, [])
