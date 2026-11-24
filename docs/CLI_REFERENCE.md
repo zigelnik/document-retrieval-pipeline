@@ -3,7 +3,7 @@
 Running notes on every command action and every handled error case. Update
 this file whenever a milestone adds a command, an option, or an error path.
 
-**Last updated:** Milestone 3 (persistence and single-file indexing).
+**Last updated:** Milestone 4 (semantic search).
 
 Contents:
 
@@ -108,7 +108,87 @@ python index_documents.py --file .\docs\example.pdf --strategy sentence --on-dup
 python index_documents.py --file .\docs\copy.pdf --strategy paragraph --on-duplicate replace --replace-id <UUID>
 ```
 
-### 1.2 `python -m src.database`: database health check
+### 1.2 `search.py`: semantic search across all indexed chunks
+
+```text
+python search.py --query TEXT [--top-k N] [--filename NAME]
+```
+
+Pipeline: validate the arguments, then count the chunks in scope
+(read-only). If there are none, print a message and exit 0 without calling
+Gemini. Otherwise embed the query with `RETRIEVAL_QUERY` (same
+`gemini-embedding-001` model and 768 dimensions as the indexed chunks), then
+run an exact cosine-distance nearest-neighbor query in pgvector. Nothing is
+written.
+
+#### Options
+
+| Option | Required | Values | Default | Notes |
+|---|---|---|---|---|
+| `--query` | yes | non-empty text | none | Surrounding whitespace is removed. Sent to Gemini for embedding. Over 2,048 tokens is rejected, never truncated. |
+| `--top-k` | no | integer 1-100 | `5` | Maximum number of results. |
+| `--filename` | no | stored filename, e.g. `guide.pdf` | none (all documents) | Case-insensitive exact match on the stored filename: no path, wildcards, or partial names. Covers every document with that name. |
+| `-h`, `--help` | no | | | Usage, option help, score explanation, and data-flow note. |
+
+#### What is searched and how results are ranked
+
+- Every chunk of every indexed document by default. Each source document has
+  one active strategy, so there is one representation per document.
+- Only chunks of documents embedded with `gemini-embedding-001` are compared
+  (in practice, all of them).
+- SQL: `ORDER BY embedding <=> query_vector, chunk id LIMIT top_k`.
+  `<=>` is pgvector's cosine distance. The displayed score is
+  **cosine similarity = 1 - cosine distance**: higher is closer, 1 is the
+  maximum. Chunk ID breaks ties. All values (vector, model, filename, limit)
+  are bound parameters.
+- Exact search (no ANN index), so the ranking is exact.
+- No similarity threshold: results are the nearest chunks, not a guarantee of
+  relevance. Compare scores within one query only.
+
+#### Output
+
+```text
+3 results for "How do I reset a password?" (top-k 3; searched 10 chunks in 3 documents)
+
+#1  similarity 0.7381  sample.pdf, page 1
+    Document 8e21b855-…  |  chunk 1 (id 787)  |  strategy paragraph
++-----------------------------------------------------------------------------+
+| Select Forgot password and follow the emailed link within 30 minutes.       |
++-----------------------------------------------------------------------------+
+…
+Elapsed 0.39 s. Similarity is 1 - cosine distance (higher is closer); results are the nearest chunks, not a guarantee of relevance.
+```
+
+For each result: rank, cosine similarity (4 decimals), filename, page (PDF
+only), document UUID, chunk index, chunk row ID, split strategy, and the full
+chunk text (printed literally; brackets are not treated as markup).
+
+| Situation | Output | Exit |
+|---|---|---|
+| Results found | As above | 0 |
+| No documents indexed | `No documents are indexed yet, so there is nothing to search. Index one first, for example: python index_documents.py --file PATH --strategy paragraph` | 0 |
+| `--filename` matches no indexed chunks | `No indexed chunks have the filename '<name>'. Check the spelling, or run without --filename to search all documents.` | 0 |
+
+In both empty cases the query is **not** sent to Gemini.
+
+#### Examples
+
+```powershell
+python search.py --query "login issue"
+python search.py --query "How do I reset a password?" --top-k 10
+python search.py --query "VPN connection failure" --filename troubleshooting.docx
+```
+
+#### Known-answer corpus (manual check)
+
+`tests/fixtures/search_corpus/` holds four synthetic policy documents (one
+PDF, three DOCX). Indexed with `--strategy paragraph --chunk-size 200`, each
+section becomes one chunk (12 in total). The paraphrased queries in
+`tests/test_search_live.py` should each rank the expected section first, for
+example `"Where can I charge my electric car?"` →
+`office_facilities.docx` / `Parking`.
+
+### 1.3 `python -m src.database`: database health check
 
 Connects using `POSTGRES_URL` and prints the PostgreSQL version, the pgvector
 extension version, and whether the `documents` and `document_chunks` tables
@@ -120,7 +200,7 @@ exist.
 | pgvector missing or tables missing | `pgvector extension: NOT INSTALLED` / `Missing tables: … (apply db/init.sql)`, then `Database health: FAILED` | 1 |
 | Configuration or connection error | `Error: <message>` on stderr | 1 |
 
-### 1.3 Database container
+### 1.4 Database container
 
 ```powershell
 docker compose up -d        # start PostgreSQL + pgvector (health check: pg_isready)
@@ -134,22 +214,25 @@ docker exec -it document-retrieval-db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTG
 `db/init.sql` runs only when the volume is first created. It is idempotent
 and can be re-applied manually (see README).
 
-### 1.4 Tests
+### 1.5 Tests
 
 ```powershell
 pytest                                  # unit + integration (integration skips if the DB is unreachable)
 pytest -m "not integration"             # unit tests only; no database or Gemini key needed
 pytest -m integration                   # database integration tests; needs docker compose up -d
 $env:RUN_LIVE_GEMINI_TESTS="1"; pytest -m live_gemini   # real Gemini API calls (uses quota)
+$env:RUN_LIVE_GEMINI_TESTS="1"; pytest tests/test_search_live.py -v -s   # known-answer search evaluation (Gemini + DB)
 ```
 
-Integration tests write only documents under the pytest temporary directory
-and delete them afterwards.
+Indexing integration tests write only documents under the pytest temporary
+directory and delete them afterwards. Search integration tests (and the
+known-answer evaluation) run on private temporary copies of the tables, so
+they never read or change existing documents.
 
-### 1.5 Test fixtures
+### 1.6 Test fixtures
 
 ```powershell
-python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX fixtures
+python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX fixtures, including tests/fixtures/search_corpus/
 ```
 
 ---
@@ -158,10 +241,10 @@ python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX
 
 | Code | Meaning | Commands |
 |---|---|---|
-| 0 | Indexed, replaced, or skipped / health OK | `index_documents.py`, `src.database` |
-| 1 | Any expected error (message on stderr, no traceback); a cancelled duplicate run; health check FAILED | `index_documents.py`, `src.database` |
-| 2 | Invalid command-line arguments (argparse usage error) | `index_documents.py` |
-| 130 | Interrupted with Ctrl+C (an open transaction is rolled back) | `index_documents.py` |
+| 0 | Indexed, replaced, or skipped / search results printed, or nothing to search (empty index, unknown filename) / health OK | `index_documents.py`, `search.py`, `src.database` |
+| 1 | Any expected error (message on stderr, no traceback); a cancelled duplicate run; health check FAILED | `index_documents.py`, `search.py`, `src.database` |
+| 2 | Invalid command-line arguments (argparse usage error) | `index_documents.py`, `search.py` |
+| 130 | Interrupted with Ctrl+C (an open transaction is rolled back) | `index_documents.py`, `search.py` |
 
 ---
 
@@ -199,6 +282,7 @@ python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX
 | `DuplicateDocumentError` | A duplicate was found and the requested action cannot be applied safely |
 | `DocumentNotFoundError` | A referenced stored document does not exist |
 
+
 ### 3.3 Error catalogue
 
 "Effect" states what has happened by the time the error is reported.
@@ -215,6 +299,7 @@ python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX
 | Non-zero `--overlap` with `sentence`/`paragraph` | `overlap applies only to the 'overlap' strategy; it cannot be used with '<strategy>'.` |
 | `--replace-id` without `--on-duplicate replace` | `--replace-id can only be used with --on-duplicate replace` |
 | `--replace-id` not a UUID | `must be a document UUID` |
+
 
 Effect: nothing read, nothing sent, nothing written.
 
@@ -352,7 +437,6 @@ section 3, when its milestone is implemented.
 
 | Milestone | Command | Planned actions |
 |---|---|---|
-| M4 | `search.py --query TEXT [--top-k N] [--filename NAME]` | Semantic search over all chunks. `--top-k` 1-100, default 5. Planned errors: empty query, invalid top-k, empty database or no filtered results (helpful message, exit 0). |
 | M5 | `manage_documents.py --list` | List ID, filename, path, strategy, chunk count, timestamps. |
 | M5 | `manage_documents.py --delete UUID [--yes]` | Delete a document and its chunks (cascade) after confirmation; `--yes` skips the prompt. Planned error: unknown ID (not found). |
 | M5 | `index_documents.py --folder DIR [--recursive] [--interactive]` | Batch indexing; per-file success/skipped/failed; one failure does not stop the batch. |
