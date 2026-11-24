@@ -28,7 +28,7 @@ from src.exceptions import (
     DatabaseOperationError,
     DocumentNotFoundError,
 )
-from src.models import NewChunk, NewDocument, StoredDocument
+from src.models import NewChunk, NewDocument, SearchScope, StoredDocument
 
 REQUIRED_TABLES: tuple[str, ...] = ("documents", "document_chunks")
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
@@ -162,6 +162,23 @@ _INSERT_CHUNK = """
     VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
 """
 
+# Search scope shared by the count and search queries: every chunk whose
+# document was embedded with the query's model, optionally restricted to one
+# filename (case-insensitive exact match). A NULL filename disables the filter,
+# so the SQL text is static and all values are bound parameters.
+_SEARCH_SCOPE = """
+    FROM document_chunks AS c
+    JOIN documents AS d ON d.id = c.document_id
+    WHERE d.embedding_model = %(model)s
+      AND (%(filename)s::text IS NULL OR lower(c.filename) = lower(%(filename)s::text))
+"""
+
+_COUNT_SEARCHABLE_CHUNKS = (
+    "SELECT COUNT(*) AS chunk_count, COUNT(DISTINCT c.document_id) AS document_count"
+    + _SEARCH_SCOPE
+)
+
+
 
 class PostgresDocumentRepository:
     """Read and write documents and their chunks in PostgreSQL/pgvector.
@@ -252,6 +269,29 @@ class PostgresDocumentRepository:
                 self._insert_chunks(cur, document, chunks, document_id=document_id)
         except psycopg.Error as exc:
             raise _database_error(exc, f"replace document {document_id}") from None
+
+    def count_searchable_chunks(
+        self, embedding_model: str, filename: str | None = None
+    ) -> SearchScope:
+        """Count the chunks (and their documents) that a search would run over.
+
+        Args:
+            embedding_model: Only chunks of documents embedded with this model count.
+            filename: Optional case-insensitive exact filename filter.
+
+        Raises:
+            DatabaseConnectionError: If the connection is lost.
+            DatabaseOperationError: If the query fails.
+        """
+        try:
+            with self._conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    _COUNT_SEARCHABLE_CHUNKS, {"model": embedding_model, "filename": filename}
+                )
+                row = cur.fetchone()
+        except psycopg.Error as exc:
+            raise _database_error(exc, "count indexed chunks") from None
+        return SearchScope(chunk_count=row["chunk_count"], document_count=row["document_count"])
 
     @staticmethod
     def _insert_chunks(
