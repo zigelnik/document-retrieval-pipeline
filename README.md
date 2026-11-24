@@ -4,7 +4,8 @@ A local, single-user Python CLI that indexes PDF/DOCX files, generates embedding
 with Google's `gemini-embedding-001`, stores them in PostgreSQL + pgvector, and
 performs semantic search.
 
-> **Status:** Milestone 0 (project foundation) only. The full README, including
+> **Status:** Milestones 0-2 (foundation, extraction/chunking, Gemini embedding
+> adapter); there is no indexing or search CLI yet. The full README, including
 > usage examples and sample output, is written in Milestone 6. See
 > [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -49,4 +50,12 @@ for disposable development data.
 pytest                      # unit tests + integration tests (skipped if the DB is unavailable)
 pytest -m "not integration" # unit tests only; no database or Gemini key needed
 pytest -m integration       # database integration tests; requires `docker compose up -d`
+```
+
+Unit tests never call the Gemini API; the embedding client is mocked. Optional
+live tests send a few short synthetic texts to the real Gemini API (uses API
+quota) and are skipped unless explicitly enabled:
+
+```bash
+RUN_LIVE_GEMINI_TESTS=1 pytest -m live_gemini      # PowerShell: $env:RUN_LIVE_GEMINI_TESTS="1"; pytest -m live_gemini
 ```
