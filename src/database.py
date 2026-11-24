@@ -1,18 +1,34 @@
-"""PostgreSQL connection and health check.
+"""PostgreSQL connection, health check, and the document/chunk repository.
 
 Run ``python -m src.database`` to verify that the database is reachable, that
 the pgvector extension is installed, and that the schema tables exist.
+
+Every SQL statement binds values as psycopg parameters; nothing user-controlled
+is interpolated into SQL text.
 """
 
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
+from uuid import UUID
 
 import psycopg
+from pgvector import Vector
+from pgvector.psycopg import register_vector
+from psycopg import errors as pg_errors
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from src.config import get_postgres_url
-from src.exceptions import ConfigurationError, DatabaseConnectionError
+from src.exceptions import (
+    ConfigurationError,
+    DatabaseConnectionError,
+    DatabaseOperationError,
+    DocumentNotFoundError,
+)
+from src.models import NewChunk, NewDocument, StoredDocument
 
 REQUIRED_TABLES: tuple[str, ...] = ("documents", "document_chunks")
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
@@ -49,8 +65,9 @@ def connect(
     Args:
         postgres_url: Connection URL. Defaults to ``POSTGRES_URL`` from configuration.
         connect_timeout: Seconds to wait before giving up on the connection.
-        autocommit: Open the connection in autocommit mode, so that explicit
-            ``conn.transaction()`` blocks are real top-level transactions.
+        autocommit: Open the connection in autocommit mode. Required by
+            :class:`PostgresDocumentRepository`, which opens explicit
+            transactions for writes.
 
     Raises:
         ConfigurationError: If no URL is given and ``POSTGRES_URL`` is not configured.
@@ -102,6 +119,224 @@ def run_health_check(postgres_url: str | None = None) -> DatabaseHealth:
     """Connect, run :func:`check_health`, and close the connection."""
     with connect(postgres_url) as conn:
         return check_health(conn)
+
+
+# --- Document/chunk repository ----------------------------------------------
+
+_DOCUMENT_COLUMNS = (
+    "id, filename, source_path, file_hash, content_hash, file_size_bytes, "
+    "split_strategy, chunk_size, overlap, embedding_model, embedding_dimensions"
+)
+
+_SELECT_DUPLICATE_CANDIDATES = f"""
+    SELECT d.{_DOCUMENT_COLUMNS.replace(", ", ", d.")},
+           d.created_at, d.updated_at,
+           (SELECT COUNT(*) FROM document_chunks AS c WHERE c.document_id = d.id)
+               AS chunk_count
+    FROM documents AS d
+    WHERE d.source_path = %s OR d.file_hash = %s OR d.content_hash = %s
+    ORDER BY d.created_at, d.id
+"""
+
+_INSERT_DOCUMENT = f"""
+    INSERT INTO documents ({_DOCUMENT_COLUMNS})
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+_LOCK_DOCUMENT = "SELECT id FROM documents WHERE id = %s FOR UPDATE"
+
+_UPDATE_DOCUMENT = """
+    UPDATE documents
+    SET filename = %s, source_path = %s, file_hash = %s, content_hash = %s,
+        file_size_bytes = %s, split_strategy = %s, chunk_size = %s, overlap = %s,
+        embedding_model = %s, embedding_dimensions = %s, updated_at = NOW()
+    WHERE id = %s
+"""
+
+_DELETE_CHUNKS = "DELETE FROM document_chunks WHERE document_id = %s"
+
+_INSERT_CHUNK = """
+    INSERT INTO document_chunks
+        (document_id, chunk_index, chunk_text, embedding, filename,
+         split_strategy, page_number, metadata)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+
+class PostgresDocumentRepository:
+    """Read and write documents and their chunks in PostgreSQL/pgvector.
+
+    Each write method runs in a single transaction: either the document row
+    and all of its chunks are stored, or nothing changes. On failure the
+    transaction is rolled back before the error is raised.
+    """
+
+    def __init__(self, conn: psycopg.Connection) -> None:
+        """Wrap an open connection and register the pgvector type adapter on it.
+
+        Args:
+            conn: A connection opened with ``autocommit=True`` (see :func:`connect`),
+                so that each write's explicit transaction is a real, top-level
+                transaction rather than a savepoint.
+
+        Raises:
+            ValueError: If the connection is not in autocommit mode.
+            DatabaseConnectionError: If the pgvector type cannot be registered.
+        """
+        if not conn.autocommit:
+            raise ValueError("PostgresDocumentRepository requires an autocommit connection.")
+        try:
+            register_vector(conn)
+        except psycopg.Error:
+            raise DatabaseConnectionError(
+                "Could not register the pgvector type. Check that the vector "
+                "extension is installed (apply db/init.sql)."
+            ) from None
+        self._conn = conn
+
+    def find_duplicate_candidates(
+        self, source_path: str, file_hash: str, content_hash: str
+    ) -> list[StoredDocument]:
+        """Return stored documents with the same source path, file hash, or content hash.
+
+        Raises:
+            DatabaseConnectionError: If the connection is lost.
+            DatabaseOperationError: If the query fails.
+        """
+        try:
+            with self._conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(_SELECT_DUPLICATE_CANDIDATES, (source_path, file_hash, content_hash))
+                rows = cur.fetchall()
+        except psycopg.Error as exc:
+            raise _database_error(exc, "look up existing documents") from None
+        return [_stored_document(row) for row in rows]
+
+    def insert_document(self, document: NewDocument, chunks: Sequence[NewChunk]) -> None:
+        """Insert a new document and all of its chunks in one transaction.
+
+        Raises:
+            DatabaseConnectionError: If the connection is lost.
+            DatabaseOperationError: If any statement fails (nothing is stored).
+        """
+        try:
+            with self._conn.transaction(), self._conn.cursor() as cur:
+                cur.execute(_INSERT_DOCUMENT, _document_values(document))
+                self._insert_chunks(cur, document, chunks)
+        except psycopg.Error as exc:
+            raise _database_error(exc, f"save '{document.filename}'") from None
+
+    def replace_document(
+        self, document_id: UUID, document: NewDocument, chunks: Sequence[NewChunk]
+    ) -> None:
+        """Replace a stored document's values and chunks in one transaction.
+
+        The stored row keeps ``document_id`` and its ``created_at``; every other
+        column is overwritten from ``document`` (whose own ``id`` is ignored)
+        and ``updated_at`` is set to now. All old chunks are deleted and the
+        new chunks inserted. On failure the previous version stays intact.
+
+        Raises:
+            DocumentNotFoundError: If ``document_id`` no longer exists.
+            DatabaseConnectionError: If the connection is lost.
+            DatabaseOperationError: If any statement fails (nothing changes).
+        """
+        try:
+            with self._conn.transaction(), self._conn.cursor() as cur:
+                cur.execute(_LOCK_DOCUMENT, (document_id,))
+                if cur.fetchone() is None:
+                    raise DocumentNotFoundError(
+                        f"Document {document_id} no longer exists; nothing was replaced."
+                    )
+                cur.execute(_UPDATE_DOCUMENT, (*_document_values(document)[1:], document_id))
+                cur.execute(_DELETE_CHUNKS, (document_id,))
+                self._insert_chunks(cur, document, chunks, document_id=document_id)
+        except psycopg.Error as exc:
+            raise _database_error(exc, f"replace document {document_id}") from None
+
+    @staticmethod
+    def _insert_chunks(
+        cur: psycopg.Cursor,
+        document: NewDocument,
+        chunks: Sequence[NewChunk],
+        *,
+        document_id: UUID | None = None,
+    ) -> None:
+        owner_id = document_id if document_id is not None else document.id
+        cur.executemany(
+            _INSERT_CHUNK,
+            [
+                (
+                    owner_id,
+                    chunk.chunk_index,
+                    chunk.text,
+                    Vector(list(chunk.embedding)),
+                    document.filename,
+                    document.split_strategy,
+                    chunk.page_number,
+                    Jsonb(dict(chunk.metadata)),
+                )
+                for chunk in chunks
+            ],
+        )
+
+
+def _document_values(document: NewDocument) -> tuple[object, ...]:
+    """Column values in :data:`_DOCUMENT_COLUMNS` order."""
+    return (
+        document.id,
+        document.filename,
+        document.source_path,
+        document.file_hash,
+        document.content_hash,
+        document.file_size_bytes,
+        document.split_strategy,
+        document.chunk_size,
+        document.overlap,
+        document.embedding_model,
+        document.embedding_dimensions,
+    )
+
+
+def _stored_document(row: dict[str, object]) -> StoredDocument:
+    return StoredDocument(
+        id=row["id"],
+        filename=row["filename"],
+        source_path=row["source_path"],
+        file_hash=row["file_hash"],
+        content_hash=row["content_hash"],
+        file_size_bytes=row["file_size_bytes"],
+        split_strategy=row["split_strategy"],
+        chunk_size=row["chunk_size"],
+        overlap=row["overlap"],
+        embedding_model=row["embedding_model"],
+        embedding_dimensions=row["embedding_dimensions"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        chunk_count=row["chunk_count"],
+    )
+
+
+def _database_error(exc: psycopg.Error, action: str) -> Exception:
+    """Convert a driver error into a concise application error.
+
+    Driver messages are not included: they can contain row values (such as
+    document text) or connection details.
+    """
+    if isinstance(exc, psycopg.OperationalError):
+        return DatabaseConnectionError(
+            f"Could not {action}: the database connection failed ({type(exc).__name__}). "
+            "No changes were made."
+        )
+    if isinstance(exc, pg_errors.UniqueViolation):
+        return DatabaseOperationError(
+            f"Could not {action}: a document with the same source path or chunk index "
+            "already exists (it may have been saved concurrently). The transaction was "
+            "rolled back; no changes were made."
+        )
+    return DatabaseOperationError(
+        f"Could not {action}: database error ({type(exc).__name__}). "
+        "The transaction was rolled back; no changes were made."
+    )
 
 
 def main() -> int:

@@ -1,4 +1,4 @@
-"""Tests for the database connection and health check.
+"""Tests for the database connection, health check, and document repository.
 
 Unit tests mock the driver. Tests marked ``integration`` need the Docker
 Compose database (``docker compose up -d``) and skip when it is unavailable.
@@ -10,8 +10,18 @@ import psycopg
 import pytest
 
 from src import database
-from src.database import DatabaseHealth, check_health, connect, run_health_check
-from src.exceptions import ConfigurationError, DatabaseConnectionError
+from src.database import (
+    DatabaseHealth,
+    PostgresDocumentRepository,
+    check_health,
+    connect,
+    run_health_check,
+)
+from src.exceptions import (
+    ConfigurationError,
+    DatabaseConnectionError,
+    DatabaseOperationError,
+)
 
 SECRET_URL = "postgresql://user:s3cret-pw@localhost:5432/db"
 
@@ -81,6 +91,36 @@ def test_database_health_is_healthy(
 ) -> None:
     health = DatabaseHealth("16.0", vector_version, missing)
     assert health.is_healthy is expected
+
+
+class _FakeConnection:
+    autocommit = False
+
+
+def test_repository_requires_autocommit_connection() -> None:
+    with pytest.raises(ValueError, match="autocommit"):
+        PostgresDocumentRepository(_FakeConnection())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_type", "expected_text"),
+    [
+        (psycopg.OperationalError("server closed s3cret-pw"), DatabaseConnectionError,
+         "connection failed"),
+        (psycopg.errors.UniqueViolation("Key (source_path)=(s3cret-pw)"), DatabaseOperationError,
+         "same source path"),
+        (psycopg.errors.CheckViolation("chunk text s3cret-pw"), DatabaseOperationError,
+         "rolled back"),
+    ],
+)
+def test_database_errors_are_concise_and_omit_driver_text(
+    error: psycopg.Error, expected_type: type, expected_text: str
+) -> None:
+    converted = database._database_error(error, "save 'a.pdf'")
+    assert isinstance(converted, expected_type)
+    assert expected_text in str(converted)
+    assert "Could not save 'a.pdf'" in str(converted)
+    assert "s3cret-pw" not in str(converted)
 
 
 # --- Integration tests ----------------------------------------------------
