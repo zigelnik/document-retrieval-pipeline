@@ -32,3 +32,6 @@ class DocumentExtractionError(DocumentPipelineError):
 class NoExtractableTextError(DocumentPipelineError):
     """The document was read successfully but contains no usable text."""
 
+
+class ChunkingValidationError(DocumentPipelineError):
+    """The chunking strategy or its size/overlap settings are invalid."""
