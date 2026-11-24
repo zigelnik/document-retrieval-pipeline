@@ -4,7 +4,7 @@ This file tracks known issues in the current implementation: deliberate
 design decisions, accepted limitations, and items deferred to a later
 milestone. It is updated as milestones are completed.
 
-**Last updated:** Milestone 3 (persistence and single-file indexing).
+**Last updated:** Milestone 4 (semantic search).
 
 ## Status key
 
@@ -85,6 +85,23 @@ milestone. It is updated as milestones are completed.
 | IDX-10 | **Elapsed time includes time spent at the interactive prompt.** | The reported duration can overstate processing time in `ask` mode. | Limitation |
 | IDX-11 | **Chunk `metadata` stores only `start_char`/`end_char`** (offsets into the cleaned extracted text). | Enough to locate a chunk in the extracted text; not in the original file. | Intended |
 | IDX-12 | **Database integration tests use the development database.** They only write documents under the pytest temporary directory and delete them after each test. | A test process killed mid-test can leave rows whose source path is under the pytest temp directory. | Limitation |
+
+## Search (`src/search_service.py`, `src/database.py`, `search.py`)
+
+| ID | Issue | Impact | Status |
+|---|---|---|---|
+| SRCH-1 | **No similarity threshold.** Every search returns the `top-k` nearest chunks, however unrelated they are. | An off-topic query still gets results. The CLI says that results are the nearest chunks, not a guarantee of relevance. | Intended (spec) |
+| SRCH-2 | **Similarity scores are not calibrated relevance.** With `gemini-embedding-001` the scores fall in a narrow band; in the known-answer evaluation, correct top hits scored 0.64-0.75. | Compare scores within one query only. A fixed cut-off would not carry over between queries. | Intended |
+| SRCH-3 | **Exact nearest-neighbor search (sequential scan); there is no HNSW index.** | Search time grows linearly with the number of chunks. Fine at the target scale; add an HNSW index (`vector_cosine_ops`) only after a measured need. | Intended (spec) |
+| SRCH-4 | **`--filename` is a case-insensitive exact match on the stored filename only:** no path, no wildcards, no partial names. Filenames are not unique. | `guide.pdf` matches every indexed `guide.pdf` in any folder; `guide` matches nothing. | Intended |
+| SRCH-5 | **Only chunks of documents embedded with the current model (`gemini-embedding-001`) are searched and counted.** | A query vector is never compared with vectors from another model. Every document indexed by this application uses that model, so nothing is excluded in practice. | Intended |
+| SRCH-6 | **An empty index (or no chunks for the `--filename`) is detected before Gemini is called.** | The query is not sent to Google when there is nothing to search; the CLI prints a helpful message and exits 0. | Intended |
+| SRCH-7 | **Results from the `overlap` strategy can repeat text.** Neighbouring chunks share up to `--overlap` characters, so the top results can be overlapping slices of the same passage. | Less variety in the top-k results. No de-duplication or reranking (out of scope). | Limitation |
+| SRCH-8 | **Search results print the full chunk text.** | Required by the spec. Indexing progress output still never shows document text. | Intended (spec) |
+| SRCH-9 | **The known-answer evaluation is small** (`tests/test_search_live.py`: 4 documents, 12 chunks, 9 paraphrased queries, all ranked first when last run) **and is opt-in**, because it calls the real Gemini API. | A smoke test of retrieval quality, not a benchmark. | Limitation |
+| SRCH-10 | **Search integration tests shadow the real tables with temporary copies** (`isolated_db_conn`), because search covers all chunks and the development database holds real documents. PostgreSQL resolves unqualified table names in `pg_temp` first. | Tests never read or change existing documents, and the empty-database case can be tested. | Intended |
+| SRCH-11 | **In terminals without UTF-8 output (legacy Windows console), result panels use ASCII borders** (`+---+`). | Cosmetic only. | Limitation |
+| SRCH-12 | **One integration test run (`pytest -m integration`) took 8m44s instead of about 5 s while developing M4,** and then passed. It did not happen again in five more runs, and no database lock wait was visible afterwards. The cause is unknown; an outside database session or a Docker networking stall are possibilities. The `isolated_db_conn` fixture now sets `lock_timeout = '10s'`, so a lock conflict there fails fast instead of hanging. | A slow run is possible but was not reproduced. | Limitation (unexplained) |
 
 ## Project and environment
 
