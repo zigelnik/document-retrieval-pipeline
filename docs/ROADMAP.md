@@ -160,30 +160,30 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 
 ## Milestone 4 - Semantic search
 
-**Status:** [ ] Not started
+**Status:** [x] Complete and verified
 
 **Goal:** Search across all indexed chunks and display ranked results.
 
 ### Tasks
 
-- [ ] Implement `search_service.py`.
-- [ ] Add parameterized pgvector cosine-distance query.
-- [ ] Implement `search.py --query ... --top-k ...`.
-- [ ] Support optional filename filtering.
-- [ ] Display similarity, filename, document/chunk identifiers, strategy, and chunk text.
-- [ ] Handle empty query, invalid top-k, empty database, and no matching results.
-- [ ] Add service/SQL integration tests.
-- [ ] Evaluate search with a small known-answer synthetic dataset.
+- [x] Implement `search_service.py`.
+- [x] Add parameterized pgvector cosine-distance query. (`PostgresDocumentRepository.search_chunks` / `count_searchable_chunks` in `database.py`; static SQL, all values bound.)
+- [x] Implement `search.py --query ... --top-k ...`.
+- [x] Support optional filename filtering. (Case-insensitive exact match on the stored filename.)
+- [x] Display similarity, filename, document/chunk identifiers, strategy, and chunk text. (Plus page number for PDFs.)
+- [x] Handle empty query, invalid top-k, empty database, and no matching results.
+- [x] Add service/SQL integration tests. (Run on private temporary copies of the tables, so existing documents are never read or changed.)
+- [x] Evaluate search with a small known-answer synthetic dataset. (`tests/fixtures/search_corpus/`, `tests/test_search_live.py`: 9 of 9 paraphrased queries ranked the expected section first with the real Gemini API.)
 
 ### Acceptance criteria
 
-- [ ] Search embeds the query using `RETRIEVAL_QUERY` and the same model/dimensions as indexed chunks.
-- [ ] Default top-k is 5; accepted range is 1-100.
-- [ ] Search returns results across all indexed documents by default.
-- [ ] Results are ordered by cosine distance and show `1 - distance` as cosine similarity.
-- [ ] All SQL values are parameterized.
-- [ ] Empty results print a helpful message without a traceback.
-- [ ] README examples can later use real search output from this database.
+- [x] Search embeds the query using `RETRIEVAL_QUERY` and the same model/dimensions as indexed chunks. (Also restricted in SQL to chunks embedded with the same model.)
+- [x] Default top-k is 5; accepted range is 1-100.
+- [x] Search returns results across all indexed documents by default.
+- [x] Results are ordered by cosine distance and show `1 - distance` as cosine similarity.
+- [x] All SQL values are parameterized.
+- [x] Empty results print a helpful message without a traceback. (Exit 0; the query is not sent to Gemini when nothing is in scope.)
+- [x] README examples can later use real search output from this database. (Verified against the development database with documents indexed in M3.)
 
 ### Agent prompt
 
