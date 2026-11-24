@@ -63,13 +63,14 @@ def _argument_type(validator):
 
 
 def _top_k(value: str) -> int:
+    # One message for non-integers and out-of-range values; argparse already
+    # prefixes it with "argument --top-k:".
+    message = f"must be an integer from 1 to {MAX_TOP_K} (got {value!r})"
     try:
-        number = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(
-            f"must be an integer from 1 to {MAX_TOP_K} (got {value!r})"
-        ) from None
-    return _argument_type(validate_top_k)(number)
+        return validate_top_k(int(value))
+    except (ValueError, SearchValidationError):
+        raise argparse.ArgumentTypeError(message) from None
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Return the argument parser for the search CLI."""

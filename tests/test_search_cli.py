@@ -144,6 +144,14 @@ def test_main_wraps_long_chunk_text_instead_of_cropping(
     assert not missing, f"chunk text was cropped; missing {missing}"
 
 
+def test_top_k_messages_are_consistent(capsys: pytest.CaptureFixture[str]) -> None:
+    for value in ("101", "abc"):
+        with pytest.raises(SystemExit):
+            search.parse_args(["--query", "x", "--top-k", value])
+        err = capsys.readouterr().err
+        assert f"argument --top-k: must be an integer from 1 to 100 (got '{value}')" in err
+
+
 def test_main_filename_filter_is_shown(fake_runtime, capsys) -> None:
     fake_runtime["store"] = FakeSearchStore([make_search_result(filename="guide.pdf")])
 

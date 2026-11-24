@@ -301,8 +301,7 @@ python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX
 | `--replace-id` not a UUID | `must be a document UUID` |
 | `search.py`: `--query` missing | `the following arguments are required: --query` |
 | `search.py`: `--query` empty or whitespace | `argument --query: The search query is empty. Provide some text to search for.` |
-| `search.py`: `--top-k` not an integer | `argument --top-k: must be an integer from 1 to 100 (got 'x')` |
-| `search.py`: `--top-k` outside 1-100 | `argument --top-k: top-k must be an integer from 1 to 100 (got N).` |
+| `search.py`: `--top-k` not an integer, or outside 1-100 | `argument --top-k: must be an integer from 1 to 100 (got 'x')` |
 | `search.py`: `--filename` empty or whitespace | `argument --filename: The filename filter is empty. …` |
 
 Effect: nothing read, nothing sent, nothing written.
