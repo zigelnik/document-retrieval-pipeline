@@ -25,6 +25,8 @@ _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n\s*")
 _SENTENCE_END = re.compile(r"[.!?…]+[\"'”’)\]]*")
 _CLOSERS = "\"'”’)]"
 _OPENERS = "\"'“‘(["
+# Longest single-line unit treated as a heading when packing chunks.
+_MAX_HEADING_CHARS = 100
 # Single-letter dotted abbreviations such as "e.g", "i.e", "U.S", "a.m".
 _DOTTED_ABBREVIATION = re.compile(r"(?:[^\W\d_]\.)+[^\W\d_]")
 # Lower-cased words that are commonly followed by a period mid-sentence.
@@ -88,7 +90,7 @@ def split_text(text: str, strategy: str, chunk_size: int, overlap: int = 0) -> l
         return _window_spans(text, 0, len(text), chunk_size, overlap)
     if strategy == "sentence":
         return _pack_units(text, split_sentences(text), chunk_size)
-    return _pack_units(text, split_paragraphs(text), chunk_size)
+    return _pack_units(text, _paragraph_units(text, chunk_size), chunk_size)
 
 
 def chunk_document(
@@ -138,24 +140,45 @@ def split_sentences(text: str) -> list[Span]:
     """
     spans: list[Span] = []
     for para_start, para_end in split_paragraphs(text):
-        sentence_start = para_start
-        for match in _SENTENCE_END.finditer(text, para_start, para_end):
-            end = match.end()
-            if end >= para_end:
-                break
-            if not text[end].isspace():
-                continue
-            next_char_index = _skip_ws(text, end, para_end)
-            if next_char_index >= para_end:
-                break
-            if _is_sentence_boundary(text, para_start, match, next_char_index):
-                _append_trimmed(text, sentence_start, end, spans)
-                sentence_start = next_char_index
-        _append_trimmed(text, sentence_start, para_end, spans)
+        _append_sentences(text, para_start, para_end, spans)
     return spans
 
 
 # --- Internals ---------------------------------------------------------------
+
+
+def _append_sentences(text: str, para_start: int, para_end: int, spans: list[Span]) -> None:
+    """Append the sentence spans of one paragraph ``text[para_start:para_end]``."""
+    sentence_start = para_start
+    for match in _SENTENCE_END.finditer(text, para_start, para_end):
+        end = match.end()
+        if end >= para_end:
+            break
+        if not text[end].isspace():
+            continue
+        next_char_index = _skip_ws(text, end, para_end)
+        if next_char_index >= para_end:
+            break
+        if _is_sentence_boundary(text, para_start, match, next_char_index):
+            _append_trimmed(text, sentence_start, end, spans)
+            sentence_start = next_char_index
+    _append_trimmed(text, sentence_start, para_end, spans)
+
+
+def _paragraph_units(text: str, chunk_size: int) -> list[Span]:
+    """Paragraphs, with any paragraph longer than ``chunk_size`` replaced by its sentences.
+
+    This makes the oversized-paragraph fallback split at sentence boundaries
+    first; only a sentence that is itself too long is split at word boundaries
+    (in :func:`_pack_units`).
+    """
+    units: list[Span] = []
+    for start, end in split_paragraphs(text):
+        if end - start > chunk_size:
+            _append_sentences(text, start, end, units)
+        else:
+            units.append((start, end))
+    return units
 
 
 def _is_int(value: object) -> bool:
@@ -200,29 +223,52 @@ def _is_sentence_boundary(
     return True
 
 
+def _is_heading_like(text: str, span: Span) -> bool:
+    """True for a short single-line unit without sentence-ending punctuation.
+
+    Such a unit (a heading or a lead-in like "Steps:") introduces the text
+    that follows it, so it should not be left dangling at the end of a chunk.
+    """
+    unit = text[span[0] : span[1]]
+    if "\n" in unit or len(unit) > _MAX_HEADING_CHARS:
+        return False
+    return unit.rstrip(_CLOSERS)[-1:] not in {".", "!", "?", "…", ",", ";"}
+
+
 def _pack_units(text: str, units: list[Span], chunk_size: int) -> list[Span]:
     """Greedily pack consecutive units into chunks of at most ``chunk_size``.
 
-    A unit longer than ``chunk_size`` is emitted on its own, split at word
-    boundaries.
+    When a chunk must be closed and its last unit is heading-like, that unit
+    is carried over to start the next chunk, provided it fits there together
+    with the next unit. A unit longer than ``chunk_size`` is emitted on its
+    own, split at word boundaries.
     """
     spans: list[Span] = []
-    current: Span | None = None
+    current: list[Span] = []
+
+    def flush() -> None:
+        if current:
+            spans.append((current[0][0], current[-1][1]))
+            current.clear()
+
     for start, end in units:
         if end - start > chunk_size:
-            if current:
-                spans.append(current)
-                current = None
+            flush()
             spans.extend(_window_spans(text, start, end, chunk_size, 0))
-        elif current is None:
-            current = (start, end)
-        elif end - current[0] <= chunk_size:
-            current = (current[0], end)
+        elif not current or end - current[0][0] <= chunk_size:
+            current.append((start, end))
         else:
-            spans.append(current)
-            current = (start, end)
-    if current:
-        spans.append(current)
+            carried: list[Span] = []
+            if (
+                len(current) > 1
+                and _is_heading_like(text, current[-1])
+                and end - current[-1][0] <= chunk_size
+            ):
+                carried.append(current.pop())
+            flush()
+            current.extend(carried)
+            current.append((start, end))
+    flush()
     return spans
 
 

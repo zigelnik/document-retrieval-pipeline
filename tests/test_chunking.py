@@ -45,6 +45,19 @@ def make_corpus(paragraphs: int = 120, seed: int = 7) -> str:
 CORPUS = make_corpus()
 
 
+def make_corpus_with_headings(sections: int = 40, seed: int = 11) -> str:
+    """Corpus where every section starts with an unpunctuated heading line."""
+    rng = random.Random(seed)
+    blocks = []
+    for number in range(1, sections + 1):
+        blocks.append(f"Section {number} {rng.choice(_WORDS).capitalize()} Overview")
+        blocks.append(make_corpus(paragraphs=rng.randint(1, 3), seed=seed + number))
+    return "\n\n".join(blocks)
+
+
+HEADED_CORPUS = make_corpus_with_headings()
+
+
 def assert_valid_chunks(text: str, spans: list[tuple[int, int]], chunk_size: int) -> None:
     """Invariants every strategy must satisfy."""
     assert spans, "expected at least one chunk"
@@ -69,6 +82,43 @@ def assert_word_boundaries(text: str, spans: list[tuple[int, int]]) -> None:
     for start, end in spans:
         assert start == 0 or text[start - 1].isspace(), f"chunk starts mid-word at {start}"
         assert end == len(text) or text[end].isspace(), f"chunk ends mid-word at {end}"
+
+
+def assert_aligned_to_units(
+    text: str, spans: list[tuple[int, int]], units: list[tuple[int, int]], chunk_size: int
+) -> None:
+    """Every chunk starts at a unit start and ends at a unit end.
+
+    The only exception is the word-boundary fallback inside a unit that is
+    itself longer than ``chunk_size``.
+    """
+    unit_starts = {s for s, _ in units}
+    unit_ends = {e for _, e in units}
+    oversized = [(s, e) for s, e in units if e - s > chunk_size]
+    for start, end in spans:
+        if any(us <= start and end <= ue for us, ue in oversized):
+            continue
+        assert start in unit_starts, f"chunk starts mid-unit: {text[start:start + 40]!r}"
+        assert end in unit_ends, f"chunk ends mid-unit: {text[max(end - 40, 0):end]!r}"
+
+
+def paragraph_units(text: str, chunk_size: int) -> list[tuple[int, int]]:
+    """Expected packing units: paragraphs, oversized ones expanded to sentences."""
+    units: list[tuple[int, int]] = []
+    for start, end in split_paragraphs(text):
+        if end - start <= chunk_size:
+            units.append((start, end))
+        else:
+            units.extend(
+                (start + s, start + e) for s, e in split_sentences(text[start:end])
+            )
+    return units
+
+
+def packing_units(text: str, strategy: str, chunk_size: int) -> list[tuple[int, int]]:
+    if strategy == "sentence":
+        return split_sentences(text)
+    return paragraph_units(text, chunk_size)
 
 
 # --- Validation --------------------------------------------------------------
@@ -128,6 +178,103 @@ def test_all_strategies_produce_valid_ordered_chunks(strategy: str, chunk_size: 
     spans = split_text(CORPUS, strategy, chunk_size, overlap)
     assert_valid_chunks(CORPUS, spans, chunk_size)
     assert_word_boundaries(CORPUS, spans)
+
+
+@pytest.mark.parametrize("strategy", ["sentence", "paragraph"])
+@pytest.mark.parametrize("corpus", [CORPUS, HEADED_CORPUS], ids=["plain", "headed"])
+@pytest.mark.parametrize("chunk_size", [80, 300, 1000])
+def test_sentence_and_paragraph_chunks_align_to_unit_boundaries(
+    strategy: str, corpus: str, chunk_size: int
+) -> None:
+    spans = split_text(corpus, strategy, chunk_size)
+    assert_valid_chunks(corpus, spans, chunk_size)
+    assert_aligned_to_units(corpus, spans, packing_units(corpus, strategy, chunk_size), chunk_size)
+
+
+@pytest.mark.parametrize("chunk_size", [80, 300])
+def test_paragraph_chunks_end_at_paragraph_ends_unless_paragraph_is_oversized(
+    chunk_size: int,
+) -> None:
+    paragraphs = split_paragraphs(CORPUS)
+    paragraph_ends = {e for _, e in paragraphs}
+    oversized = [(s, e) for s, e in paragraphs if e - s > chunk_size]
+    for start, end in split_text(CORPUS, "paragraph", chunk_size):
+        if end not in paragraph_ends:
+            assert any(s <= end <= e for s, e in oversized), CORPUS[start:end][-40:]
+
+
+@pytest.mark.parametrize("chunk_size", [300, 1000])
+def test_sentence_chunks_end_with_sentence_punctuation(chunk_size: int) -> None:
+    for start, end in split_text(CORPUS, "sentence", chunk_size):
+        assert CORPUS[end - 1] in ".?!", repr(CORPUS[start:end][-40:])
+
+
+def test_sentence_strategy_can_end_mid_paragraph_while_paragraph_strategy_does_not() -> None:
+    sentence_spans = split_text(CORPUS, "sentence", 300)
+    paragraph_spans = split_text(CORPUS, "paragraph", 300)
+    assert sentence_spans != paragraph_spans
+    paragraph_ends = {e for _, e in split_paragraphs(CORPUS)}
+    assert any(e not in paragraph_ends for _, e in sentence_spans)
+
+
+def test_oversized_paragraph_splits_at_sentences_before_words() -> None:
+    paragraph = (
+        "The first sentence of a long paragraph is here. "
+        "The second sentence follows it closely. "
+        "The third sentence closes the paragraph."
+    )
+    text = f"Heading\n\n{paragraph}"
+    chunks = [text[s:e] for s, e in split_text(text, "paragraph", 70)]
+    assert chunks == [
+        "Heading\n\nThe first sentence of a long paragraph is here.",
+        "The second sentence follows it closely.",
+        "The third sentence closes the paragraph.",
+    ]
+
+
+@pytest.mark.parametrize("strategy", ["sentence", "paragraph"])
+@pytest.mark.parametrize("chunk_size", [120, 300, 1000])
+def test_headings_are_not_left_dangling_at_chunk_end(strategy: str, chunk_size: int) -> None:
+    units = packing_units(HEADED_CORPUS, strategy, chunk_size)
+    index_by_end = {e: i for i, (_, e) in enumerate(units)}
+    spans = split_text(HEADED_CORPUS, strategy, chunk_size)
+    for start, end in spans[:-1]:
+        i = index_by_end[end] if end in index_by_end else None
+        if i is None or units[i][0] == start:
+            continue  # fallback piece, or the heading is the whole chunk
+        if HEADED_CORPUS[units[i][0]:units[i][1]].startswith("Section "):
+            heading_start = units[i][0]
+            next_end = units[i + 1][1]
+            assert next_end - heading_start > chunk_size, (
+                "heading left at chunk end although it fits with the next unit"
+            )
+
+
+def test_heading_is_carried_to_the_next_chunk() -> None:
+    text = (
+        "Intro sentence number one. Intro sentence number two.\n\n"
+        "Section Two\n\n"
+        "Body of the second section."
+    )
+    for strategy in ("sentence", "paragraph"):
+        chunks = [text[s:e] for s, e in split_text(text, strategy, 70)]
+        assert chunks == [
+            "Intro sentence number one. Intro sentence number two.",
+            "Section Two\n\nBody of the second section.",
+        ], strategy
+
+
+def test_heading_stays_when_it_cannot_fit_with_the_next_unit() -> None:
+    text = "Intro text here.\n\nShort Heading\n\n" + "Body text that is long. " * 3
+    chunks = [text[s:e] for s, e in split_text(text.strip(), "paragraph", 72)]
+    # Heading + 71-char body exceeds 72, so carrying it would not help.
+    assert chunks[0] == "Intro text here.\n\nShort Heading"
+
+
+def test_lead_in_with_colon_is_carried_forward() -> None:
+    text = "Some earlier context sentence.\n\nSteps:\n\nOpen the client and sign in."
+    chunks = [text[s:e] for s, e in split_text(text, "paragraph", 45)]
+    assert chunks == ["Some earlier context sentence.", "Steps:\n\nOpen the client and sign in."]
 
 
 def test_corpus_produces_several_hundred_chunks() -> None:
@@ -343,6 +490,26 @@ def test_pdf_chunks_record_starting_page(strategy: str) -> None:
             assert chunk.page_number == 2
         if chunk.text.startswith("Password Reset"):
             assert chunk.page_number == 1
+
+
+def test_sample_pdf_sentence_chunks_keep_section_heading_with_its_content() -> None:
+    document = extract_document(FIXTURES / "sample.pdf")
+    chunks = chunk_document(document, "sentence", 160)
+
+    assert [c.text[-1] for c in chunks] == [".", ".", ".", "."]
+    assert not any(c.text.endswith("VPN Troubleshooting") for c in chunks)
+    vpn = next(c for c in chunks if "VPN Troubleshooting" in c.text)
+    assert vpn.text.startswith("VPN Troubleshooting\n\nIf the VPN connection fails")
+    assert vpn.page_number == 2
+
+
+def test_sample_pdf_paragraph_chunks_keep_section_heading_with_its_content() -> None:
+    document = extract_document(FIXTURES / "sample.pdf")
+    chunks = chunk_document(document, "paragraph", 170)
+
+    assert not any(c.text.endswith("VPN Troubleshooting") for c in chunks)
+    assert chunks[-1].text.startswith("VPN Troubleshooting\n\nIf the VPN connection fails")
+    assert chunks[-1].page_number == 2
 
 
 def test_chunk_spanning_a_page_break_gets_the_page_where_it_begins() -> None:
