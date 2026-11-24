@@ -76,7 +76,11 @@ def test_error_messages_never_contain_secret_values() -> None:
 
 
 def test_load_env_file_loads_values(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    # setenv first so monkeypatch records the original state and restores it
+    # afterwards; delenv alone records nothing when the variable is unset, and
+    # the value written by load_env_file would leak into later tests.
+    monkeypatch.setenv("GEMINI_API_KEY", "placeholder")
+    monkeypatch.delenv("GEMINI_API_KEY")
     env_file = tmp_path / ".env"
     env_file.write_text("GEMINI_API_KEY=from-file\n", encoding="utf-8")
 
