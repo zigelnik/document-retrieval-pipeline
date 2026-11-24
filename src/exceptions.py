@@ -15,3 +15,23 @@ class ConfigurationError(DocumentPipelineError):
 
 class DatabaseConnectionError(DocumentPipelineError):
     """The PostgreSQL database could not be reached or queried."""
+
+
+class SourceFileNotFoundError(DocumentPipelineError):
+    """The input document path does not exist or is not a regular file."""
+
+
+class UnsupportedFileTypeError(DocumentPipelineError):
+    """The input document has an extension other than .pdf or .docx."""
+
+
+class DocumentExtractionError(DocumentPipelineError):
+    """The document is corrupt, encrypted, or otherwise unreadable."""
+
+
+class NoExtractableTextError(DocumentPipelineError):
+    """The document was read successfully but contains no usable text."""
+
+
+class ChunkingValidationError(DocumentPipelineError):
+    """The chunking strategy or its size/overlap settings are invalid."""

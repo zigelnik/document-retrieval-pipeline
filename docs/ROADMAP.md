@@ -56,33 +56,33 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 
 ## Milestone 1 - PDF/DOCX extraction and chunking
 
-**Status:** [ ] Not started
+**Status:** [x] Complete and verified
 
 **Goal:** Produce clean, testable chunks without requiring Gemini or PostgreSQL.
 
 ### Tasks
 
-- [ ] Define small typed data models for extracted content and chunks in `models.py`.
-- [ ] Implement PDF extraction page by page with `pypdf`.
-- [ ] Implement DOCX extraction with paragraphs and tables using `python-docx`.
-- [ ] Implement conservative text normalization in `text_normalization.py`.
-- [ ] Implement extension validation and clear extraction exceptions.
-- [ ] Implement `overlap`, `sentence`, and `paragraph` chunkers.
-- [ ] Support `chunk_size` and `overlap` validation.
-- [ ] Preserve source order and PDF starting-page provenance.
-- [ ] Add small synthetic test fixtures for normal, empty, table-containing, and corrupt documents.
-- [ ] Write unit tests for extraction, normalization, and edge cases in all chunkers.
+- [x] Define small typed data models for extracted content and chunks in `models.py`.
+- [x] Implement PDF extraction page by page with `pypdf`.
+- [x] Implement DOCX extraction with paragraphs and tables using `python-docx`.
+- [x] Implement conservative text normalization in `text_normalization.py`.
+- [x] Implement extension validation and clear extraction exceptions.
+- [x] Implement `overlap`, `sentence`, and `paragraph` chunkers.
+- [x] Support `chunk_size` and `overlap` validation.
+- [x] Preserve source order and PDF starting-page provenance.
+- [x] Add small synthetic test fixtures for normal, empty, table-containing, and corrupt documents.
+- [x] Write unit tests for extraction, normalization, and edge cases in all chunkers.
 
 ### Acceptance criteria
 
-- [ ] PDF and DOCX main text can be extracted.
-- [ ] DOCX tables are included in extracted text.
-- [ ] Empty/scanned PDF with no extractable text raises a clear no-text error; no OCR is attempted.
-- [ ] Unsupported extensions are rejected before extraction.
-- [ ] All three chunk strategies produce non-empty, ordered chunks.
-- [ ] Chunk size and overlap validation works, including `overlap < chunk_size`.
-- [ ] Oversized sentence/paragraph falls back to word-boundary splitting.
-- [ ] Unit tests run without Gemini credentials or a database.
+- [x] PDF and DOCX main text can be extracted.
+- [x] DOCX tables are included in extracted text.
+- [x] Empty/scanned PDF with no extractable text raises a clear no-text error; no OCR is attempted.
+- [x] Unsupported extensions are rejected before extraction.
+- [x] All three chunk strategies produce non-empty, ordered chunks.
+- [x] Chunk size and overlap validation works, including `overlap < chunk_size`.
+- [x] Oversized sentence/paragraph falls back to word-boundary splitting.
+- [x] Unit tests run without Gemini credentials or a database.
 
 ### Agent prompt
 
