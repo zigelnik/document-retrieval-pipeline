@@ -29,6 +29,7 @@ POSTGRES_URL_VAR = "POSTGRES_URL"
 # Non-secret defaults (docs/PROJECT_SPEC.md section 11).
 EMBEDDING_MODEL = "gemini-embedding-001"
 EMBEDDING_DIMENSIONS = 768
+EMBEDDING_MAX_INPUT_TOKENS = 2048  # Per-input limit of gemini-embedding-001.
 DEFAULT_CHUNK_SIZE = 1000
 DEFAULT_OVERLAP = 200
 DEFAULT_TOP_K = 5

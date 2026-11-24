@@ -106,6 +106,7 @@ def test_load_env_file_missing_file_returns_false(tmp_path) -> None:
 def test_non_secret_defaults_match_spec() -> None:
     assert config.EMBEDDING_MODEL == "gemini-embedding-001"
     assert config.EMBEDDING_DIMENSIONS == 768
+    assert config.EMBEDDING_MAX_INPUT_TOKENS == 2048
     assert config.DEFAULT_CHUNK_SIZE == 1000
     assert config.DEFAULT_OVERLAP == 200
     assert 0 <= config.DEFAULT_OVERLAP < config.DEFAULT_CHUNK_SIZE
