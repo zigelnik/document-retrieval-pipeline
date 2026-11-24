@@ -3,6 +3,9 @@
 Run ``python -m src.database`` to verify that the database is reachable, that
 the pgvector extension is installed, and that the schema tables exist.
 
+The repository stores documents with their chunks and runs the exact
+nearest-neighbor vector search used by ``src.search_service``.
+
 Every SQL statement binds values as psycopg parameters; nothing user-controlled
 is interpolated into SQL text.
 """
@@ -28,7 +31,7 @@ from src.exceptions import (
     DatabaseOperationError,
     DocumentNotFoundError,
 )
-from src.models import NewChunk, NewDocument, SearchScope, StoredDocument
+from src.models import NewChunk, NewDocument, SearchResult, SearchScope, StoredDocument
 
 REQUIRED_TABLES: tuple[str, ...] = ("documents", "document_chunks")
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
@@ -178,6 +181,20 @@ _COUNT_SEARCHABLE_CHUNKS = (
     + _SEARCH_SCOPE
 )
 
+# Exact nearest-neighbor search by cosine distance (pgvector ``<=>``); no ANN
+# index, so ranking is exact. ``c.id`` breaks ties deterministically.
+_SEARCH_CHUNKS = (
+    """
+    SELECT c.id AS chunk_id, c.document_id, c.filename, d.source_path,
+           c.chunk_index, c.split_strategy, c.page_number, c.chunk_text,
+           1 - (c.embedding <=> %(query)s::vector) AS cosine_similarity
+    """
+    + _SEARCH_SCOPE
+    + """
+    ORDER BY c.embedding <=> %(query)s::vector, c.id
+    LIMIT %(limit)s
+    """
+)
 
 
 class PostgresDocumentRepository:
@@ -293,6 +310,44 @@ class PostgresDocumentRepository:
             raise _database_error(exc, "count indexed chunks") from None
         return SearchScope(chunk_count=row["chunk_count"], document_count=row["document_count"])
 
+    def search_chunks(
+        self,
+        query_embedding: Sequence[float],
+        top_k: int,
+        *,
+        embedding_model: str,
+        filename: str | None = None,
+    ) -> list[SearchResult]:
+        """Return the ``top_k`` chunks nearest to ``query_embedding`` by cosine distance.
+
+        Results are ordered from most to least similar. Only chunks of
+        documents embedded with ``embedding_model`` are compared, so the query
+        vector is never ranked against vectors from another model.
+
+        Args:
+            query_embedding: The query vector (same model and dimensions as the chunks).
+            top_k: Maximum number of results.
+            embedding_model: Model the query vector was produced with.
+            filename: Optional case-insensitive exact filename filter.
+
+        Raises:
+            DatabaseConnectionError: If the connection is lost.
+            DatabaseOperationError: If the query fails.
+        """
+        params = {
+            "query": Vector(list(query_embedding)),
+            "model": embedding_model,
+            "filename": filename,
+            "limit": top_k,
+        }
+        try:
+            with self._conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(_SEARCH_CHUNKS, params)
+                rows = cur.fetchall()
+        except psycopg.Error as exc:
+            raise _database_error(exc, "search indexed chunks") from None
+        return [_search_result(row) for row in rows]
+
     @staticmethod
     def _insert_chunks(
         cur: psycopg.Cursor,
@@ -353,6 +408,20 @@ def _stored_document(row: dict[str, object]) -> StoredDocument:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         chunk_count=row["chunk_count"],
+    )
+
+
+def _search_result(row: dict[str, object]) -> SearchResult:
+    return SearchResult(
+        chunk_id=row["chunk_id"],
+        document_id=row["document_id"],
+        filename=row["filename"],
+        source_path=row["source_path"],
+        chunk_index=row["chunk_index"],
+        split_strategy=row["split_strategy"],
+        page_number=row["page_number"],
+        chunk_text=row["chunk_text"],
+        cosine_similarity=float(row["cosine_similarity"]),
     )
 
 
