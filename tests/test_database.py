@@ -48,7 +48,10 @@ def test_connect_passes_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(database.psycopg, "connect", fake_connect)
 
     assert connect(SECRET_URL, connect_timeout=2) == "conn"
-    assert captured == {"url": SECRET_URL, "connect_timeout": 2}
+    assert captured == {"url": SECRET_URL, "connect_timeout": 2, "autocommit": False}
+
+    assert connect(SECRET_URL, autocommit=True) == "conn"
+    assert captured["autocommit"] is True
 
 
 def test_main_reports_configuration_error_without_traceback(

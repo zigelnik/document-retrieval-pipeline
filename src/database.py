@@ -42,12 +42,15 @@ def connect(
     postgres_url: str | None = None,
     *,
     connect_timeout: int = DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    autocommit: bool = False,
 ) -> psycopg.Connection:
     """Open a new PostgreSQL connection.
 
     Args:
         postgres_url: Connection URL. Defaults to ``POSTGRES_URL`` from configuration.
         connect_timeout: Seconds to wait before giving up on the connection.
+        autocommit: Open the connection in autocommit mode, so that explicit
+            ``conn.transaction()`` blocks are real top-level transactions.
 
     Raises:
         ConfigurationError: If no URL is given and ``POSTGRES_URL`` is not configured.
@@ -56,7 +59,7 @@ def connect(
     """
     url = postgres_url if postgres_url is not None else get_postgres_url()
     try:
-        return psycopg.connect(url, connect_timeout=connect_timeout)
+        return psycopg.connect(url, connect_timeout=connect_timeout, autocommit=autocommit)
     except psycopg.Error:
         # Suppress the driver error: its text can include connection details.
         raise DatabaseConnectionError(_CONNECT_FAILED_MESSAGE) from None
