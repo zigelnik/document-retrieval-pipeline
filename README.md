@@ -4,8 +4,9 @@ A local, single-user Python CLI that indexes PDF/DOCX files, generates embedding
 with Google's `gemini-embedding-001`, stores them in PostgreSQL + pgvector, and
 performs semantic search.
 
-> **Status:** Milestones 0-3 (foundation, extraction/chunking, Gemini embedding
-> adapter, persistence and single-file indexing); there is no search CLI yet.
+> **Status:** Milestones 0-4 (foundation, extraction/chunking, Gemini embedding
+> adapter, persistence and single-file indexing, semantic search). Document
+> management and folder indexing come in Milestone 5.
 > The full README, including usage examples and sample output, is written in
 > Milestone 6. See [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) and
 > [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -61,6 +62,25 @@ documents match, select the one to replace with `--replace-id <UUID>`.
 
 See [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for every option, duplicate
 action, exit code, and error message.
+
+## Search
+
+```bash
+python search.py --query "login issue"
+python search.py --query "How do I reset a password?" --top-k 10
+python search.py --query "VPN connection failure" --filename troubleshooting.docx
+```
+
+The query is embedded with Gemini (`RETRIEVAL_QUERY`, same model and 768
+dimensions as the indexed chunks) and compared with every indexed chunk by
+cosine distance in pgvector. `--top-k` is 1-100 (default 5); `--filename`
+restricts the search to documents with that stored filename (case-insensitive
+exact match). Each result shows its **cosine similarity** (`1 - cosine
+distance`; higher is closer), filename, page (PDF), document ID, chunk index
+and ID, strategy, and the chunk text. There is no similarity threshold: results
+are the nearest chunks, not a guarantee of relevance. If nothing is indexed (or
+nothing has the given filename) a message is printed and the query is not sent
+to Gemini.
 
 ## Tests
 
