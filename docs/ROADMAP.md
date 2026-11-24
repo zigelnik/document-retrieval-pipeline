@@ -1,0 +1,279 @@
+# Implementation Roadmap
+
+This roadmap is the execution plan for the MVP. Implement one milestone at a time, verify its acceptance criteria, and only then move forward.
+
+## Workflow for every milestone
+
+1. Read `AGENTS.md` and `docs/PROJECT_SPEC.md`.
+2. Read the current milestone below.
+3. Ask the coding agent to implement **only that milestone**.
+4. Review the diff and run the required tests/commands yourself.
+5. Fix issues before moving on.
+6. Update the status below and commit the completed milestone.
+
+Do not ask an agent to implement the entire roadmap in one prompt.
+
+## Status key
+
+- `[ ]` Not started
+- `[~]` In progress
+- `[x]` Complete and verified
+
+---
+
+## Milestone 0 - Project foundation and database environment
+
+**Status:** [ ] Not started
+
+**Goal:** Create a clean Python project and a reproducible local PostgreSQL/pgvector environment.
+
+### Tasks
+
+- [ ] Create the package skeleton from `PROJECT_SPEC.md` (only files needed now; no empty future modules).
+- [ ] Add `requirements.txt` with the agreed initial dependencies.
+- [ ] Add `.env.example` with Gemini API key and PostgreSQL settings.
+- [ ] Add `.gitignore` for `.env`, virtual environments, caches, local data, and generated artifacts.
+- [ ] Implement `config.py` to load/validate required settings without exposing their values.
+- [ ] Add `docker-compose.yml` for PostgreSQL + pgvector only, with persistent volume and health check.
+- [ ] Add `db/init.sql` with `CREATE EXTENSION vector` and the initial schema from `PROJECT_SPEC.md`.
+- [ ] Implement a minimal database connection/health check in `database.py`.
+- [ ] Add configuration tests.
+
+### Acceptance criteria
+
+- [ ] A fresh clone can create a virtual environment and install dependencies.
+- [ ] `docker compose up -d` starts a healthy PostgreSQL instance with pgvector enabled.
+- [ ] The database schema can be initialized and inspected.
+- [ ] Missing environment variables produce safe, readable errors.
+- [ ] `.env` is ignored by Git; `.env.example` is tracked.
+- [ ] No Gemini call or document processing is implemented yet.
+
+### Agent prompt
+
+> Read `AGENTS.md`, `docs/PROJECT_SPEC.md`, and this milestone. Implement Milestone 0 only. Set up the Python package, requirements, environment example, gitignore, configuration validation, PostgreSQL/pgvector Docker Compose service, initial SQL schema, and a minimal database health check. Add configuration tests. Do not implement extraction, chunking, embeddings, search, or document management. Run the relevant tests and verify the database container/extension if Docker is available. Report files changed, commands run, results, and unresolved issues. Update this milestone's status only when verified. Do not start Milestone 1.
+
+---
+
+## Milestone 1 - PDF/DOCX extraction and chunking
+
+**Status:** [ ] Not started
+
+**Goal:** Produce clean, testable chunks without requiring Gemini or PostgreSQL.
+
+### Tasks
+
+- [ ] Define small typed data models for extracted content and chunks in `models.py`.
+- [ ] Implement PDF extraction page by page with `pypdf`.
+- [ ] Implement DOCX extraction with paragraphs and tables using `python-docx`.
+- [ ] Implement conservative text normalization in `text_normalization.py`.
+- [ ] Implement extension validation and clear extraction exceptions.
+- [ ] Implement `overlap`, `sentence`, and `paragraph` chunkers.
+- [ ] Support `chunk_size` and `overlap` validation.
+- [ ] Preserve source order and PDF starting-page provenance.
+- [ ] Add small synthetic test fixtures for normal, empty, table-containing, and corrupt documents.
+- [ ] Write unit tests for extraction, normalization, and edge cases in all chunkers.
+
+### Acceptance criteria
+
+- [ ] PDF and DOCX main text can be extracted.
+- [ ] DOCX tables are included in extracted text.
+- [ ] Empty/scanned PDF with no extractable text raises a clear no-text error; no OCR is attempted.
+- [ ] Unsupported extensions are rejected before extraction.
+- [ ] All three chunk strategies produce non-empty, ordered chunks.
+- [ ] Chunk size and overlap validation works, including `overlap < chunk_size`.
+- [ ] Oversized sentence/paragraph falls back to word-boundary splitting.
+- [ ] Unit tests run without Gemini credentials or a database.
+
+### Agent prompt
+
+> Read the project instructions/specification and implement Milestone 1 only. Build PDF and DOCX extraction, including DOCX tables and PDF page provenance; add conservative text normalization; implement all three chunking strategies with the exact behavior in PROJECT_SPEC.md; add validation and extraction exceptions; and create synthetic fixtures plus unit tests. Do not add Gemini or database operations. Run the tests and report coverage of the required edge cases. Update the roadmap status only after verification. Do not start Milestone 2.
+
+---
+
+## Milestone 2 - Gemini embedding integration
+
+**Status:** [ ] Not started
+
+**Goal:** Generate and validate document/query embeddings through the official Gemini SDK.
+
+### Tasks
+
+- [ ] Implement `embeddings.py` using `google-genai`.
+- [ ] Configure `gemini-embedding-001`, 768 dimensions, and document/query task types.
+- [ ] Validate per-input token limit (2,048 tokens); split or reject oversized input instead of allowing silent truncation.
+- [ ] Implement bounded batching if supported by the current SDK/API limits; preserve input/output ordering.
+- [ ] Validate embedding count, dimensions, and finite numeric values.
+- [ ] Add limited retry/backoff for transient errors only.
+- [ ] Add unit tests with a fake/mock Gemini client.
+
+### Acceptance criteria
+
+- [ ] Document chunks use `RETRIEVAL_DOCUMENT`.
+- [ ] Search queries use `RETRIEVAL_QUERY`.
+- [ ] Both use exactly the same model and 768 dimensions.
+- [ ] No live API request occurs during unit tests.
+- [ ] Invalid dimensions, missing embeddings, and API failures raise controlled exceptions.
+- [ ] No text is silently truncated to fit model limits.
+
+### Agent prompt
+
+> Read the project instructions/specification and implement Milestone 2 only. Add a real Gemini embedding adapter using `google-genai` and `gemini-embedding-001`; use 768 output dimensions, `RETRIEVAL_DOCUMENT` for chunks, and `RETRIEVAL_QUERY` for queries. Read `GEMINI_API_KEY` from configuration and make real API calls in normal application use; do not add a separate approval flag. Validate the 2,048-token per-input limit and vector dimensions/values. Add bounded batching/retries only as supported by the current SDK/API. Mock the SDK in unit tests so tests do not require network access. Do not implement persistence or search. Run tests and report assumptions, SDK/API details verified, and results. Update the roadmap after verification. Do not start Milestone 3.
+
+---
+
+## Milestone 3 - Persistence and complete single-file indexing
+
+**Status:** [ ] Not started
+
+**Goal:** Connect extraction, chunking, embeddings, duplicate handling, and transactional database storage for one document.
+
+### Tasks
+
+- [ ] Implement document/chunk repository methods in `database.py`.
+- [ ] Implement `duplicate_detector.py` with raw-file SHA-256 and normalized-content SHA-256.
+- [ ] Add source-path detection for reindexing an existing local file.
+- [ ] Implement duplicate options: `ask`, `skip`, `replace`, `cancel`.
+- [ ] Implement `indexing_service.py` as orchestration; keep CLI logic thin.
+- [ ] Implement `index_documents.py --file ... --strategy ...` with argparse.
+- [ ] Generate and validate all embeddings before changing stored document rows.
+- [ ] Implement insert/replace in one transaction; use cascading chunks and rollback on failure.
+- [ ] Add readable output with chunks created, duration, and final status.
+- [ ] Add unit tests for the service using fake repository/embedder.
+- [ ] Add database integration tests for successful insert, duplicate handling, replace, and rollback.
+
+### Acceptance criteria
+
+- [ ] Required single-file CLI command works.
+- [ ] A successful run creates one document row and all corresponding chunk rows.
+- [ ] Re-running the same file detects the existing source/hash and applies the selected policy.
+- [ ] Whitespace-only differences in extracted text are detected by the normalized content hash.
+- [ ] No near-duplicate algorithm is added in this milestone.
+- [ ] If Gemini fails, no database rows are inserted or changed.
+- [ ] If SQL insertion fails, the previous version remains intact after rollback.
+- [ ] A failed document does not leave partial chunks.
+
+### Agent prompt
+
+> Read the project instructions/specification and implement Milestone 3 only. Implement the database repository, exact and normalized content hashing, duplicate prompts/policies, the indexing service, and the single-file `index_documents.py` CLI. Ensure all embeddings are generated and validated before database mutation, and replace/insert atomically in one transaction. Add unit tests with mocks and integration tests for database behavior. Do not implement search, folder indexing, or document management. Verify the CLI against a synthetic sample document using the real Gemini API when credentials are configured; use a mocked embedder for unit tests. Update the roadmap after verification. Do not start Milestone 4.
+
+---
+
+## Milestone 4 - Semantic search
+
+**Status:** [ ] Not started
+
+**Goal:** Search across all indexed chunks and display ranked results.
+
+### Tasks
+
+- [ ] Implement `search_service.py`.
+- [ ] Add parameterized pgvector cosine-distance query.
+- [ ] Implement `search.py --query ... --top-k ...`.
+- [ ] Support optional filename filtering.
+- [ ] Display similarity, filename, document/chunk identifiers, strategy, and chunk text.
+- [ ] Handle empty query, invalid top-k, empty database, and no matching results.
+- [ ] Add service/SQL integration tests.
+- [ ] Evaluate search with a small known-answer synthetic dataset.
+
+### Acceptance criteria
+
+- [ ] Search embeds the query using `RETRIEVAL_QUERY` and the same model/dimensions as indexed chunks.
+- [ ] Default top-k is 5; accepted range is 1-100.
+- [ ] Search returns results across all indexed documents by default.
+- [ ] Results are ordered by cosine distance and show `1 - distance` as cosine similarity.
+- [ ] All SQL values are parameterized.
+- [ ] Empty results print a helpful message without a traceback.
+- [ ] README examples can later use real search output from this database.
+
+### Agent prompt
+
+> Read the project instructions/specification and implement Milestone 4 only. Add the search service and `search.py` CLI. Embed queries with `RETRIEVAL_QUERY`, query pgvector using cosine distance, default top-k to 5, allow 1-100, support optional filename filtering, and display meaningful metadata and similarity. Add validation and empty-result handling. Use parameterized SQL. Add tests with a fake embedder and database integration tests. Do not add answer generation, reranking, hybrid search, or folder indexing. Update the roadmap after verification. Do not start Milestone 5.
+
+---
+
+## Milestone 5 - Document management, folder indexing, and terminal UX
+
+**Status:** [ ] Not started
+
+**Goal:** Make the local tool convenient to use and maintain.
+
+### Tasks
+
+- [ ] Implement `document_manager.py` and `manage_documents.py --list`.
+- [ ] Implement document deletion by UUID with confirmation and explicit `--yes` bypass.
+- [ ] Add `--folder` support to `index_documents.py`.
+- [ ] Add optional `--recursive` folder discovery.
+- [ ] Add `--interactive` mode using Rich: list files, choose files by number, select strategy, and set chunk configuration.
+- [ ] Process each file independently with per-file success/skipped/failed status.
+- [ ] Reuse the exact same indexing service used by single-file mode.
+- [ ] Add tests for list/delete and folder discovery/partial failure.
+
+### Acceptance criteria
+
+- [ ] `manage_documents.py --list` displays ID, filename, path, strategy, chunk count, and timestamps.
+- [ ] Delete requires confirmation unless `--yes` is passed.
+- [ ] Deleting a document deletes its chunks through the foreign key cascade.
+- [ ] Folder mode discovers only PDF/DOCX files and can optionally recurse.
+- [ ] Interactive mode allows a subset of files and one shared strategy/configuration to be selected.
+- [ ] Folder processing continues after an individual file failure.
+- [ ] Batch summary reports succeeded, skipped, failed, ignored, and elapsed time.
+- [ ] Single-file and folder modes use the same service and behavior.
+
+### Agent prompt
+
+> Read the project instructions/specification and implement Milestone 5 only. Add document listing and deletion with confirmation, then add folder indexing and a lightweight Rich interactive selection flow. Support optional recursion, file selection, one shared chunk strategy/settings for the selected batch, and independent per-file processing. Reuse the existing indexing service; do not duplicate pipeline logic. Add unit/integration tests for deletion, folder discovery, and partial failure. Do not implement near-duplicate algorithms, a full-screen TUI, or a web UI. Update the roadmap after verification. Do not start Milestone 6.
+
+---
+
+## Milestone 6 - Hardening, documentation, and release readiness
+
+**Status:** [ ] Not started
+
+**Goal:** Make the project reproducible, demonstrable, and safe to hand to a reviewer/client.
+
+### Tasks
+
+- [ ] Run the complete unit test suite.
+- [ ] Run integration tests against the Docker Compose database.
+- [ ] Verify rollback/replacement behavior manually.
+- [ ] Verify no secrets are tracked or printed; inspect `git status` and tracked files.
+- [ ] Test from a clean environment using README instructions.
+- [ ] Write the English README with architecture diagram and all CLI examples.
+- [ ] Capture real indexing and search output from synthetic/public documents.
+- [ ] Document limitations: no OCR, no RAG generation, no near-duplicate detection, one active strategy per source.
+- [ ] Verify Docker volume persistence across container restart.
+- [ ] Review error messages and ensure tracebacks are not shown for expected user errors.
+- [ ] Add a short project demo scenario using at least three documents and several known queries.
+
+### Acceptance criteria
+
+- [ ] A new user can install dependencies, configure `.env`, start the database, index, search, list, and delete using only the README.
+- [ ] All unit tests pass.
+- [ ] Integration tests pass when the database is available.
+- [ ] Actual sample output is included; no fabricated output.
+- [ ] No `.env`, API key, password, or local absolute path is committed.
+- [ ] All mandatory requirements from PROJECT_SPEC.md are met or explicitly disclosed as incomplete.
+
+### Agent prompt
+
+> Read the project instructions/specification and implement Milestone 6 only. Do not add new product features. Harden the existing implementation, run unit and database integration tests, inspect security/secret handling, verify replacement/deletion and Docker persistence, and write the complete English README with architecture, setup, environment variables, all commands, limitations, tests, and real captured sample output. Do not fabricate test results or CLI output. Report any unverified requirements honestly. Update the roadmap after verification.
+
+---
+
+## Final release checklist
+
+- [ ] Single PDF indexing command works.
+- [ ] Single DOCX indexing command works.
+- [ ] All three chunking strategies work and are tested.
+- [ ] Chunk size/overlap are configurable and validated.
+- [ ] Gemini embeddings use the correct model, task types, token validation, and dimensions.
+- [ ] PostgreSQL/pgvector persistence works.
+- [ ] Semantic search returns ranked chunks from all indexed documents.
+- [ ] Duplicate detection and user decision work.
+- [ ] Failed embedding/DB operations do not leave partial document records.
+- [ ] Document list/delete works.
+- [ ] Folder indexing and interactive selection work.
+- [ ] Errors are readable and never expose secrets.
+- [ ] `.env` is excluded from Git.
+- [ ] Unit and integration tests pass.
+- [ ] README is complete and reproducible.
