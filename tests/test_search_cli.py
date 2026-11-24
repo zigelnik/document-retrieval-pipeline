@@ -128,6 +128,22 @@ def test_main_prints_chunk_text_literally(fake_runtime, capsys) -> None:
     assert "Use [bold]brackets[/bold] and [red] literally." in capsys.readouterr().out
 
 
+def test_main_wraps_long_chunk_text_instead_of_cropping(
+    fake_runtime, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # Regression: with the console's soft wrapping, panel lines wider than the
+    # terminal were cropped, silently hiding the end of the chunk.
+    monkeypatch.setenv("COLUMNS", "60")
+    words = [f"word{i:02d}" for i in range(40)]  # one ~280-character line
+    fake_runtime["store"] = FakeSearchStore([make_search_result(chunk_text=" ".join(words))])
+
+    assert search.main(["--query", "long"]) == 0
+
+    out = capsys.readouterr().out
+    missing = [word for word in words if word not in out]
+    assert not missing, f"chunk text was cropped; missing {missing}"
+
+
 def test_main_filename_filter_is_shown(fake_runtime, capsys) -> None:
     fake_runtime["store"] = FakeSearchStore([make_search_result(filename="guide.pdf")])
 

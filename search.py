@@ -71,7 +71,6 @@ def _top_k(value: str) -> int:
         ) from None
     return _argument_type(validate_top_k)(number)
 
-
 def build_parser() -> argparse.ArgumentParser:
     """Return the argument parser for the search CLI."""
     parser = argparse.ArgumentParser(
@@ -130,7 +129,12 @@ def render_result(console: Console, rank: int, result: SearchResult) -> None:
         f"(id {result.chunk_id})  |  strategy {result.split_strategy}"
     )
     # Text() renders the chunk literally: brackets in documents are not markup.
-    console.print(Panel(Text(result.chunk_text), border_style="dim", padding=(0, 1)))
+    # soft_wrap=False overrides the console default for this panel only: with
+    # soft wrapping on, Rich crops panel lines wider than the terminal instead
+    # of wrapping them, which would silently hide part of the chunk text.
+    console.print(
+        Panel(Text(result.chunk_text), border_style="dim", padding=(0, 1)), soft_wrap=False
+    )
     console.print()
 
 
