@@ -1,0 +1,103 @@
+"""Test doubles for the indexing service: no network and no database."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from datetime import datetime, timezone
+from typing import Any
+from uuid import UUID, uuid4
+
+from src.config import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL
+from src.models import NewChunk, NewDocument, StoredDocument
+
+
+def fake_vector(text: str) -> list[float]:
+    """A deterministic, non-zero, finite 768-dimensional vector for ``text``."""
+    seed = sum(text.encode("utf-8")) % 997
+    return [((seed + i) % 13 + 1) / 13.0 for i in range(EMBEDDING_DIMENSIONS)]
+
+
+class FakeEmbedder:
+    """Records embedding calls; never touches the network."""
+
+    model = EMBEDDING_MODEL
+    dimensions = EMBEDDING_DIMENSIONS
+
+    def __init__(
+        self,
+        *,
+        error: Exception | None = None,
+        transform: Callable[[list[list[float]]], list[list[float]]] | None = None,
+    ) -> None:
+        self.calls: list[list[str]] = []
+        self._error = error
+        self._transform = transform
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        self.calls.append(list(texts))
+        if self._error is not None:
+            raise self._error
+        vectors = [fake_vector(text) for text in texts]
+        return self._transform(vectors) if self._transform else vectors
+
+
+def make_stored(**overrides: Any) -> StoredDocument:
+    """A :class:`StoredDocument` with harmless defaults."""
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    values: dict[str, Any] = {
+        "id": uuid4(),
+        "filename": "existing.pdf",
+        "source_path": "/elsewhere/existing.pdf",
+        "file_hash": "f" * 64,
+        "content_hash": "c" * 64,
+        "file_size_bytes": 100,
+        "split_strategy": "paragraph",
+        "chunk_size": 1000,
+        "overlap": 0,
+        "embedding_model": EMBEDDING_MODEL,
+        "embedding_dimensions": EMBEDDING_DIMENSIONS,
+        "created_at": now,
+        "updated_at": now,
+        "chunk_count": 3,
+    }
+    values.update(overrides)
+    return StoredDocument(**values)
+
+
+class FakeStore:
+    """In-memory document store that records writes."""
+
+    def __init__(self, documents: Sequence[StoredDocument] = (), *, error: Exception | None = None):
+        self.documents = list(documents)
+        self.lookups: list[tuple[str, str, str]] = []
+        self.inserted: list[tuple[NewDocument, list[NewChunk]]] = []
+        self.replaced: list[tuple[UUID, NewDocument, list[NewChunk]]] = []
+        self._error = error
+
+    @property
+    def writes(self) -> int:
+        return len(self.inserted) + len(self.replaced)
+
+    def find_duplicate_candidates(
+        self, source_path: str, file_hash: str, content_hash: str
+    ) -> list[StoredDocument]:
+        self.lookups.append((source_path, file_hash, content_hash))
+        return [
+            d
+            for d in self.documents
+            if d.source_path == source_path
+            or d.file_hash == file_hash
+            or d.content_hash == content_hash
+        ]
+
+    def insert_document(self, document: NewDocument, chunks: Sequence[NewChunk]) -> None:
+        if self._error is not None:
+            raise self._error
+        self.inserted.append((document, list(chunks)))
+
+    def replace_document(
+        self, document_id: UUID, document: NewDocument, chunks: Sequence[NewChunk]
+    ) -> None:
+        if self._error is not None:
+            raise self._error
+        self.replaced.append((document_id, document, list(chunks)))
