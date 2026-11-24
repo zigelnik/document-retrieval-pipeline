@@ -59,6 +59,9 @@ normalized text), `--on-duplicate` decides: `ask` (default; needs an
 interactive terminal), `skip`, `replace`, or `cancel`. When several stored
 documents match, select the one to replace with `--replace-id <UUID>`.
 
+See [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for every option, duplicate
+action, exit code, and error message.
+
 ## Tests
 
 ```bash
