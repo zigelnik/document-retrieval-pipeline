@@ -1,0 +1,68 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Length 387 >>
+stream
+BT
+/F1 12 Tf
+72 760 Td
+(Password Reset Guide) Tj
+0 -16 Td
+0 -16 Td
+(Users who forget their password can reset it from the login page.) Tj
+0 -16 Td
+(Select Forgot password and follow the emailed link within 30 minutes.) Tj
+0 -16 Td
+0 -16 Td
+(Accounts are locked after 5 failed attempts. Dr. Smith approved this) Tj
+0 -16 Td
+(policy in version 2.5 of the security standard.) Tj
+0 -16 Td
+ET
+endstream
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R >> >> /Contents 3 0 R >>
+endobj
+5 0 obj
+<< /Length 239 >>
+stream
+BT
+/F1 12 Tf
+72 760 Td
+(VPN Troubleshooting) Tj
+0 -16 Td
+0 -16 Td
+(If the VPN connection fails, confirm that the client is up to date.) Tj
+0 -16 Td
+(Restart the client and try again. Contact the help desk if it still fails.) Tj
+0 -16 Td
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R >> >> /Contents 5 0 R >>
+endobj
+7 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000079 00000 n 
+0000000142 00000 n 
+0000000580 00000 n 
+0000000706 00000 n 
+0000000996 00000 n 
+0000001122 00000 n 
+trailer
+<< /Size 8 /Root 7 0 R >>
+startxref
+1171
+%%EOF

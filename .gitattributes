@@ -1,2 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Binary document formats: never normalize line endings (PDF xref offsets
+# depend on exact bytes; hand-built test PDFs contain only ASCII).
+*.pdf binary
+*.docx binary
