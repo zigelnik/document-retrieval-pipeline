@@ -123,34 +123,34 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 
 ## Milestone 3 - Persistence and complete single-file indexing
 
-**Status:** [ ] Not started
+**Status:** [x] Complete and verified
 
 **Goal:** Connect extraction, chunking, embeddings, duplicate handling, and transactional database storage for one document.
 
 ### Tasks
 
-- [ ] Implement document/chunk repository methods in `database.py`.
-- [ ] Implement `duplicate_detector.py` with raw-file SHA-256 and normalized-content SHA-256.
-- [ ] Add source-path detection for reindexing an existing local file.
-- [ ] Implement duplicate options: `ask`, `skip`, `replace`, `cancel`.
-- [ ] Implement `indexing_service.py` as orchestration; keep CLI logic thin.
-- [ ] Implement `index_documents.py --file ... --strategy ...` with argparse.
-- [ ] Generate and validate all embeddings before changing stored document rows.
-- [ ] Implement insert/replace in one transaction; use cascading chunks and rollback on failure.
-- [ ] Add readable output with chunks created, duration, and final status.
-- [ ] Add unit tests for the service using fake repository/embedder.
-- [ ] Add database integration tests for successful insert, duplicate handling, replace, and rollback.
+- [x] Implement document/chunk repository methods in `database.py`. (`PostgresDocumentRepository`: duplicate lookup, insert, replace.)
+- [x] Implement `duplicate_detector.py` with raw-file SHA-256 and normalized-content SHA-256.
+- [x] Add source-path detection for reindexing an existing local file.
+- [x] Implement duplicate options: `ask`, `skip`, `replace`, `cancel`. (`--replace-id` selects the target when several documents match.)
+- [x] Implement `indexing_service.py` as orchestration; keep CLI logic thin.
+- [x] Implement `index_documents.py --file ... --strategy ...` with argparse.
+- [x] Generate and validate all embeddings before changing stored document rows.
+- [x] Implement insert/replace in one transaction; use cascading chunks and rollback on failure.
+- [x] Add readable output with chunks created, duration, and final status.
+- [x] Add unit tests for the service using fake repository/embedder.
+- [x] Add database integration tests for successful insert, duplicate handling, replace, and rollback.
 
 ### Acceptance criteria
 
-- [ ] Required single-file CLI command works.
-- [ ] A successful run creates one document row and all corresponding chunk rows.
-- [ ] Re-running the same file detects the existing source/hash and applies the selected policy.
-- [ ] Whitespace-only differences in extracted text are detected by the normalized content hash.
-- [ ] No near-duplicate algorithm is added in this milestone.
-- [ ] If Gemini fails, no database rows are inserted or changed.
-- [ ] If SQL insertion fails, the previous version remains intact after rollback.
-- [ ] A failed document does not leave partial chunks.
+- [x] Required single-file CLI command works. (Verified with the real Gemini API on `tests/fixtures/sample.pdf` and `sample.docx`.)
+- [x] A successful run creates one document row and all corresponding chunk rows.
+- [x] Re-running the same file detects the existing source/hash and applies the selected policy.
+- [x] Whitespace-only differences in extracted text are detected by the normalized content hash.
+- [x] No near-duplicate algorithm is added in this milestone.
+- [x] If Gemini fails, no database rows are inserted or changed.
+- [x] If SQL insertion fails, the previous version remains intact after rollback.
+- [x] A failed document does not leave partial chunks.
 
 ### Agent prompt
 
