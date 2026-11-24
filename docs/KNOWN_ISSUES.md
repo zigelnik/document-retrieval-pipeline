@@ -4,7 +4,7 @@ This file tracks known issues in the current implementation: deliberate
 design decisions, accepted limitations, and items deferred to a later
 milestone. It is updated as milestones are completed.
 
-**Last updated:** Milestone 2 (Gemini embedding integration).
+**Last updated:** Milestone 3 (persistence and single-file indexing).
 
 ## Status key
 
@@ -30,7 +30,7 @@ milestone. It is updated as milestones are completed.
 | EXT-7 | **A vertically merged DOCX cell's value appears only in its first row.** Each underlying cell is emitted once, so `Laptops` spanning three rows becomes `Laptops \| Windows`, then `macOS`, then `Linux`. | Later rows lose the context of the merged cell. | Limitation |
 | EXT-8 | **DOCX tables are flattened to text,** one line per row with cells joined by ` \| `. | Column headers are not repeated per row, so a chunk holding later rows lacks them. | Intended |
 | EXT-9 | **DOCX chunks have no page number** (`page_number` is `NULL`). | No page provenance for DOCX search results. | Intended (spec) |
-| EXT-10 | **pypdf may log warnings** (to stderr) for slightly malformed PDFs that still extract. | Noisy terminal output. | Deferred (M3: keep library warnings out of normal CLI output) |
+| EXT-10 | **pypdf may log warnings** (to stderr) for slightly malformed PDFs that still extract. | Noisy terminal output. | Resolved (M3): `index_documents.py` sets the `pypdf` logger to ERROR; unreadable files still fail with an extraction error. Library code used directly (tests, `python -c`) still logs warnings. |
 | EXT-11 | **Any unexpected exception from pypdf or python-docx is reported as a corrupt/unreadable file.** | A library bug would look like a bad file. The original exception is chained for debugging. | Intended |
 | EXT-12 | **Layout-mode extraction is slower than plain mode.** | Slower indexing of large PDFs; insignificant at the target scale. | Intended |
 
@@ -40,7 +40,7 @@ milestone. It is updated as milestones are completed.
 |---|---|---|---|
 | NORM-1 | **Words hyphenated across PDF lines are not rejoined** (`pass-` / `word`). | The split word is kept as two tokens, which slightly hurts embedding quality. | Intended (cleaning is deliberately conservative) |
 | NORM-2 | **Invisible characters other than the BOM are kept** (soft hyphen, zero-width space/joiner, direction marks). | Rare odd tokens; removing them could damage RTL or emoji text. | Intended |
-| NORM-3 | **Content-hash normalization (spec section 8) is not implemented yet.** | No duplicate detection yet. | Deferred (M3) |
+| NORM-3 | **Content-hash normalization is separate from chunking normalization.** `duplicate_detector.normalize_for_content_hash` (NFC, LF line endings, every whitespace run including newlines collapsed to one space, stripped) is applied on top of `clean_text`, so paragraph structure does not affect the content hash. | Two files whose text differs only in line/paragraph breaks are content duplicates. | Intended (spec section 8) |
 
 ## Chunking (`src/chunking.py`)
 
@@ -54,7 +54,7 @@ milestone. It is updated as milestones are completed.
 | CHK-6 | **A heading stays at the end of a chunk when it cannot fit together with the next unit** (for example, a 19-character heading plus a 142-character paragraph with `chunk_size=160`). | Some chunks still end with the next section's title. Moving it would produce a heading-only chunk, which retrieves worse. | Intended |
 | CHK-7 | **Pieces of an oversized sentence stand alone.** A sentence longer than `chunk_size` is split at word boundaries, and its last piece may be short. | Occasional small chunks. | Limitation |
 | CHK-8 | **With `paragraph`, the last sentences of an oversized paragraph may be packed together with the next paragraph.** | One chunk can hold the end of one paragraph and the start of the next. Boundaries still fall on sentence or paragraph ends. | Intended |
-| CHK-9 | **`sentence` and `paragraph` reject any overlap other than 0.** | The CLI must not pass the default `--overlap 200` for those strategies. | Intended (spec); CLI handling Deferred (M3) |
+| CHK-9 | **`sentence` and `paragraph` reject any overlap other than 0.** | `index_documents.py` defaults `--overlap` to 200 only for `overlap` and to 0 otherwise; an explicit non-zero `--overlap` with `sentence`/`paragraph` is rejected with a usage error. | Intended (spec) |
 
 ## Embeddings (`src/embeddings.py`)
 
@@ -68,6 +68,23 @@ milestone. It is updated as milestones are completed.
 | EMB-6 | **Vectors are not L2-normalized.** At 768 dimensions `gemini-embedding-001` returns non-unit vectors (an observed norm was about 0.58). | None for cosine distance, which ignores length. Inner-product search would need normalization. | Intended |
 | EMB-7 | **The optional `title` field for `RETRIEVAL_DOCUMENT` is not sent.** | The filename is not used as embedding context; possible small retrieval-quality gain left unused. | Intended (MVP scope) |
 | EMB-8 | **Live API tests are opt-in** (`RUN_LIVE_GEMINI_TESTS=1 pytest -m live_gemini`). | A default test run does not exercise the real API. | Intended (unit tests must not use the network) |
+
+## Persistence and indexing (`src/database.py`, `src/duplicate_detector.py`, `src/indexing_service.py`, `index_documents.py`)
+
+| ID | Issue | Impact | Status |
+|---|---|---|---|
+| IDX-1 | **When the file's source path is already indexed, only that document can be replaced.** Other documents that match by hash at other paths are listed in the prompt but left in place. | The same content can remain indexed at another path. A path never gets a second representation. | Intended |
+| IDX-2 | **Replacing a document matched only by hash at another path moves it.** The record keeps its ID and `created_at` but takes the new path, filename, hashes, and settings; the old path is no longer indexed. | No "keep both" option (spec section 4). | Intended (spec) |
+| IDX-3 | **`--on-duplicate ask` fails only when a duplicate is actually found** and there is no interactive terminal; new files index normally. On Windows, stdin must be a real console: `< NUL` counts as non-interactive (verified), and Git Bash's mintty without `winpty` is expected to as well (it exposes pipes, not a console; not verified). | Scripts and mintty users must pass an explicit `--on-duplicate`. The run never hangs. | Intended / Limitation (mintty) |
+| IDX-4 | **There is no "unchanged, nothing to do" shortcut.** Re-running an identical file with identical settings is still a duplicate, and the selected policy applies; `replace` re-embeds every chunk. | Quota is spent if the user chooses replace without need. | Intended (acceptance criterion: apply the selected policy) |
+| IDX-5 | **The file is read twice:** once to extract text, once to hash its bytes. | If the file changes between the two reads, `file_hash` may not match the stored text. Unlikely for a local single-user tool. | Limitation |
+| IDX-6 | **Duplicate lookup and the write are separate transactions.** A replace target is locked (`SELECT ... FOR UPDATE`) and re-checked; a concurrent insert of the same path fails on the `source_path` UNIQUE constraint and is rolled back. | A concurrent run gets a clear error, not a silent overwrite. | Intended (single-user MVP) |
+| IDX-7 | **Embedding quota is spent before the write.** If the database write fails, the embeddings are discarded. | Wasted quota on a DB failure; never partial rows. | Intended (spec: embed before mutating) |
+| IDX-8 | **Database error messages show only the exception class** (for example `CheckViolation`), not the driver text, which may contain row values or connection details; the driver exception is not chained. | Debugging a DB failure may need the PostgreSQL server log. | Intended |
+| IDX-9 | **Exit codes:** 0 for indexed/replaced/skipped, 1 for errors and for cancel, 2 for invalid arguments, 130 for Ctrl+C. | A cancelled run is distinguishable from a skip in scripts. | Intended |
+| IDX-10 | **Elapsed time includes time spent at the interactive prompt.** | The reported duration can overstate processing time in `ask` mode. | Limitation |
+| IDX-11 | **Chunk `metadata` stores only `start_char`/`end_char`** (offsets into the cleaned extracted text). | Enough to locate a chunk in the extracted text; not in the original file. | Intended |
+| IDX-12 | **Database integration tests use the development database.** They only write documents under the pytest temporary directory and delete them after each test. | A test process killed mid-test can leave rows whose source path is under the pytest temp directory. | Limitation |
 
 ## Project and environment
 
@@ -90,3 +107,4 @@ milestone. It is updated as milestones are completed.
 | RES-2 | **Oversized paragraphs were cut at arbitrary words.** Paragraph chunks ended mid-sentence (`...follow`, `...of the`) and preceding headings became tiny standalone chunks. | Oversized paragraphs now split at sentence boundaries first; only an oversized sentence is split at word boundaries (commit `6140e3d`). |
 | RES-3 | **Chunk-boundary tests were missing.** Tests checked size, order, coverage, and word boundaries, but not that sentence/paragraph chunks start and end on unit boundaries, so RES-1 and RES-2 passed. | Added boundary-alignment, heading, fixture-level, and strategy-difference tests; each was verified to fail with its fix disabled (commit `6140e3d`). |
 | RES-4 | **Requested overlap was lost on hard splits.** When a token longer than `chunk_size` was split, the next window skipped to the previous chunk's end, so there was no overlap. | The next window now keeps the requested overlap mid-token in that case (found during Milestone 1 development, before its first commit). |
+| RES-5 | **A config test leaked a fake `GEMINI_API_KEY` into later tests.** `test_load_env_file_loads_values` removed the variable with `monkeypatch.delenv(..., raising=False)`, which records nothing when it is unset, then `load_env_file` set `from-file` outside monkeypatch. When the live Gemini tests ran in the same pytest process, they failed with `API_KEY_INVALID`. | The test now calls `monkeypatch.setenv` before `delenv`, so the original state is restored (found and fixed in Milestone 3). |
