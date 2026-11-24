@@ -23,30 +23,30 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 
 ## Milestone 0 - Project foundation and database environment
 
-**Status:** [ ] Not started
+**Status:** [x] Complete and verified
 
 **Goal:** Create a clean Python project and a reproducible local PostgreSQL/pgvector environment.
 
 ### Tasks
 
-- [ ] Create the package skeleton from `PROJECT_SPEC.md` (only files needed now; no empty future modules).
-- [ ] Add `requirements.txt` with the agreed initial dependencies.
-- [ ] Add `.env.example` with Gemini API key and PostgreSQL settings.
-- [ ] Add `.gitignore` for `.env`, virtual environments, caches, local data, and generated artifacts.
-- [ ] Implement `config.py` to load/validate required settings without exposing their values.
-- [ ] Add `docker-compose.yml` for PostgreSQL + pgvector only, with persistent volume and health check.
-- [ ] Add `db/init.sql` with `CREATE EXTENSION vector` and the initial schema from `PROJECT_SPEC.md`.
-- [ ] Implement a minimal database connection/health check in `database.py`.
-- [ ] Add configuration tests.
+- [x] Create the package skeleton from `PROJECT_SPEC.md` (only files needed now; no empty future modules).
+- [x] Add `requirements.txt` with the agreed initial dependencies.
+- [x] Add `.env.example` with Gemini API key and PostgreSQL settings.
+- [x] Add `.gitignore` for `.env`, virtual environments, caches, local data, and generated artifacts.
+- [x] Implement `config.py` to load/validate required settings without exposing their values.
+- [x] Add `docker-compose.yml` for PostgreSQL + pgvector only, with persistent volume and health check.
+- [x] Add `db/init.sql` with `CREATE EXTENSION vector` and the initial schema from `PROJECT_SPEC.md`.
+- [x] Implement a minimal database connection/health check in `database.py`.
+- [x] Add configuration tests.
 
 ### Acceptance criteria
 
-- [ ] A fresh clone can create a virtual environment and install dependencies.
-- [ ] `docker compose up -d` starts a healthy PostgreSQL instance with pgvector enabled.
-- [ ] The database schema can be initialized and inspected.
-- [ ] Missing environment variables produce safe, readable errors.
-- [ ] `.env` is ignored by Git; `.env.example` is tracked.
-- [ ] No Gemini call or document processing is implemented yet.
+- [x] A fresh clone can create a virtual environment and install dependencies.
+- [x] `docker compose up -d` starts a healthy PostgreSQL instance with pgvector enabled.
+- [x] The database schema can be initialized and inspected.
+- [x] Missing environment variables produce safe, readable errors.
+- [x] `.env` is ignored by Git; `.env.example` is tracked.
+- [x] No Gemini call or document processing is implemented yet.
 
 ### Agent prompt
 

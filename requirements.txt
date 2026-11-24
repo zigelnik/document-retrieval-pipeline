@@ -1,0 +1,13 @@
+# Runtime dependencies (agreed in docs/PROJECT_SPEC.md section 12).
+# Lower bounds are the versions verified during development; upper bounds
+# guard against breaking major releases.
+google-genai>=1.0,<4
+psycopg[binary]>=3.2,<4
+pgvector>=0.4,<1
+pypdf>=5.0,<8
+python-docx>=1.1,<2
+python-dotenv>=1.0,<2
+rich>=13.0,<16
+
+# Testing
+pytest>=8.0,<10

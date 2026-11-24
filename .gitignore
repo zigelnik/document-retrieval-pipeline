@@ -179,3 +179,18 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+# --- Project-specific ---
+# Secrets: keep .env local; .env.example is tracked.
+.env.*
+!.env.example
+
+# Local database data directories (Compose uses a named volume by default)
+postgres_data/
+pgdata/
+data/
+
+# Editor / OS artifacts
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
