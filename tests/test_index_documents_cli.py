@@ -1,0 +1,288 @@
+"""Tests for the ``index_documents.py`` CLI (argument validation and output).
+
+The embedder, database connection, and repository are replaced with test
+doubles: no network and no database.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from rich.console import Console
+
+import index_documents
+from src.duplicate_detector import DuplicateCandidate, MatchReason
+from src.exceptions import ConfigurationError, EmbeddingError
+from src.indexing_service import ChunkSettings, DuplicateAction
+from tests.fakes import FakeEmbedder, FakeStore, make_stored
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SAMPLE_PDF = FIXTURES / "sample.pdf"
+
+
+# --- Argument parsing ------------------------------------------------------------
+
+
+def test_parse_minimal_arguments_applies_defaults() -> None:
+    args, settings = index_documents.parse_args(["--file", "a.pdf", "--strategy", "paragraph"])
+    assert args.file == "a.pdf"
+    assert args.on_duplicate == "ask"
+    assert args.replace_id is None
+    assert settings == ChunkSettings("paragraph", 1000, 0)
+
+
+def test_parse_overlap_strategy_defaults_and_custom_values() -> None:
+    _, default = index_documents.parse_args(["--file", "a.pdf", "--strategy", "overlap"])
+    assert default == ChunkSettings("overlap", 1000, 200)
+    _, custom = index_documents.parse_args(
+        ["--file", "a.pdf", "--strategy", "overlap", "--chunk-size", "500", "--overlap", "50"]
+    )
+    assert custom == ChunkSettings("overlap", 500, 50)
+
+
+def test_parse_replace_id() -> None:
+    target = uuid4()
+    args, _ = index_documents.parse_args(
+        ["--file", "a.pdf", "--strategy", "sentence", "--on-duplicate", "replace",
+         "--replace-id", str(target)]
+    )
+    assert args.replace_id == target
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--strategy", "paragraph"], "--file"),
+        (["--file", "a.pdf"], "--strategy"),
+        (["--file", "a.pdf", "--strategy", "semantic"], "invalid choice"),
+        (["--file", "a.pdf", "--strategy", "paragraph", "--chunk-size", "0"], "positive integer"),
+        (["--file", "a.pdf", "--strategy", "paragraph", "--chunk-size", "ten"], "must be an integer"),
+        (["--file", "a.pdf", "--strategy", "overlap", "--overlap", "-1"], "non-negative"),
+        (["--file", "a.pdf", "--strategy", "overlap", "--chunk-size", "100", "--overlap", "100"],
+         "must be smaller than chunk_size"),
+        (["--file", "a.pdf", "--strategy", "overlap", "--chunk-size", "150"],
+         "must be smaller than chunk_size"),
+        (["--file", "a.pdf", "--strategy", "paragraph", "--overlap", "50"],
+         "applies only to the 'overlap' strategy"),
+        (["--file", "a.pdf", "--strategy", "paragraph", "--on-duplicate", "keep"], "invalid choice"),
+        (["--file", "a.pdf", "--strategy", "paragraph", "--replace-id", str(uuid4())],
+         "--replace-id can only be used with --on-duplicate replace"),
+        (["--file", "a.pdf", "--strategy", "paragraph", "--on-duplicate", "replace",
+          "--replace-id", "not-a-uuid"], "must be a document UUID"),
+    ],
+)
+def test_invalid_arguments_exit_with_usage_error(
+    argv: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        index_documents.parse_args(argv)
+    assert exc_info.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+# --- main() with test doubles -------------------------------------------------------
+
+
+@pytest.fixture
+def fake_runtime(monkeypatch: pytest.MonkeyPatch):
+    """Replace the embedder, connection, and repository used by ``main``."""
+    runtime = {"store": FakeStore(), "embedder": FakeEmbedder(), "connect_kwargs": None}
+
+    def fake_connect(**kwargs):
+        runtime["connect_kwargs"] = kwargs
+        return contextlib.nullcontext(object())
+
+    monkeypatch.setattr(index_documents, "GeminiEmbedder", lambda: runtime["embedder"])
+    monkeypatch.setattr(index_documents, "connect", fake_connect)
+    monkeypatch.setattr(index_documents, "PostgresDocumentRepository", lambda conn: runtime["store"])
+    monkeypatch.setattr(index_documents, "stdin_is_interactive", lambda: False)
+    return runtime
+
+
+def test_main_indexes_file_and_prints_summary(fake_runtime, capsys) -> None:
+    code = index_documents.main(["--file", str(SAMPLE_PDF), "--strategy", "paragraph"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert fake_runtime["connect_kwargs"] == {"autocommit": True}
+    [(document, chunks)] = fake_runtime["store"].inserted
+    assert "indexed (new document)" in out
+    assert "sample.pdf" in out
+    assert str(document.id) in out
+    assert "paragraph" in out
+    assert "1000 characters" in out
+    assert f"Chunks       {len(chunks)}" in out
+    assert f"Embeddings   {len(chunks)}" in out
+    assert "Elapsed" in out
+    # Progress lines name stages only; document text is never printed.
+    assert "Generating embeddings for" in out
+    assert "Users who forget their password" not in out
+
+
+def test_main_reports_configuration_error_without_traceback(
+    fake_runtime, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    def missing_key():
+        raise ConfigurationError("GEMINI_API_KEY is not set.")
+
+    monkeypatch.setattr(index_documents, "GeminiEmbedder", missing_key)
+
+    code = index_documents.main(["--file", str(SAMPLE_PDF), "--strategy", "paragraph"])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "Error: GEMINI_API_KEY is not set." in err
+    assert "Traceback" not in err
+
+
+def test_main_reports_missing_file(fake_runtime, tmp_path: Path, capsys) -> None:
+    code = index_documents.main(["--file", str(tmp_path / "nope.pdf"), "--strategy", "sentence"])
+    assert code == 1
+    assert "File not found" in capsys.readouterr().err
+
+
+def test_main_embedding_failure_exits_nonzero_and_writes_nothing(fake_runtime, capsys) -> None:
+    fake_runtime["embedder"] = FakeEmbedder(error=EmbeddingError("Gemini API error (429)"))
+    code = index_documents.main(["--file", str(SAMPLE_PDF), "--strategy", "paragraph"])
+    assert code == 1
+    assert "Gemini API error (429)" in capsys.readouterr().err
+    assert fake_runtime["store"].writes == 0
+
+
+def _existing_sample() -> FakeStore:
+    return FakeStore([make_stored(source_path=str(SAMPLE_PDF.resolve()), filename="sample.pdf")])
+
+
+def test_main_ask_without_terminal_explains_explicit_policies(fake_runtime, capsys) -> None:
+    fake_runtime["store"] = _existing_sample()
+    code = index_documents.main(["--file", str(SAMPLE_PDF), "--strategy", "paragraph"])
+    assert code == 1
+    assert "--on-duplicate skip, replace, or cancel" in capsys.readouterr().err
+    assert fake_runtime["embedder"].calls == []
+
+
+@pytest.mark.parametrize(
+    ("policy", "expected_code", "expected_text"),
+    [("skip", 0, "Skipped 'sample.pdf'"), ("cancel", 1, "Cancelled 'sample.pdf'")],
+)
+def test_main_skip_and_cancel(
+    fake_runtime, capsys, policy: str, expected_code: int, expected_text: str
+) -> None:
+    fake_runtime["store"] = _existing_sample()
+    code = index_documents.main(
+        ["--file", str(SAMPLE_PDF), "--strategy", "paragraph", "--on-duplicate", policy]
+    )
+    out = capsys.readouterr().out
+    assert code == expected_code
+    assert expected_text in out
+    assert "No changes were made" in out or "no changes were made" in out
+    assert fake_runtime["store"].writes == 0
+
+
+def test_main_replace(fake_runtime, capsys) -> None:
+    fake_runtime["store"] = store = _existing_sample()
+    code = index_documents.main(
+        ["--file", str(SAMPLE_PDF), "--strategy", "sentence", "--on-duplicate", "replace"]
+    )
+    assert code == 0
+    assert "replaced existing document" in capsys.readouterr().out
+    assert store.replaced[0][0] == store.documents[0].id
+
+
+def test_main_prompts_when_interactive(
+    fake_runtime, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    fake_runtime["store"] = _existing_sample()
+    monkeypatch.setattr(index_documents, "stdin_is_interactive", lambda: True)
+    monkeypatch.setattr(index_documents.Prompt, "ask", lambda *a, **k: "skip")
+
+    code = index_documents.main(["--file", str(SAMPLE_PDF), "--strategy", "paragraph"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "matches 1 indexed document:" in out
+    assert "Skipped 'sample.pdf'" in out
+    assert fake_runtime["store"].writes == 0
+
+
+def test_null_device_stdin_is_not_interactive(monkeypatch: pytest.MonkeyPatch) -> None:
+    # On Windows, NUL reports isatty() == True; it must still count as non-interactive.
+    with open(os.devnull, encoding="utf-8") as null:
+        monkeypatch.setattr(index_documents.sys, "stdin", null)
+        assert index_documents.stdin_is_interactive() is False
+
+
+def test_missing_stdin_is_not_interactive(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(index_documents.sys, "stdin", None)
+    assert index_documents.stdin_is_interactive() is False
+
+
+# --- Interactive duplicate prompt ------------------------------------------------------
+
+
+def _resolver_with_answers(monkeypatch: pytest.MonkeyPatch, answers: list[str]):
+    asked: list[str] = []
+
+    def fake_ask(prompt, **kwargs):
+        asked.append(prompt)
+        return answers.pop(0)
+
+    monkeypatch.setattr(index_documents.Prompt, "ask", fake_ask)
+    output = io.StringIO()
+    console = Console(file=output, width=200)
+    return index_documents.prompt_resolver(console), asked, output
+
+
+class _Prepared:
+    filename = "sample[1].pdf"
+    settings = ChunkSettings("paragraph", 1000, 0)
+
+
+@pytest.mark.parametrize("answer", ["skip", "cancel"])
+def test_prompt_returns_skip_or_cancel(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    resolve, _, output = _resolver_with_answers(monkeypatch, [answer])
+    candidate = DuplicateCandidate(make_stored(), (MatchReason.SOURCE_PATH,))
+    decision = resolve(_Prepared(), [candidate])
+    assert decision.action is DuplicateAction(answer)
+    text = output.getvalue()
+    assert "sample[1].pdf" in text  # markup characters are escaped, not swallowed
+    document = candidate.document
+    for expected in (str(document.id), document.filename, document.source_path,
+                     "paragraph, size 1000", "3 chunks", "Created:", "Updated:",
+                     "same source path"):
+        assert expected in text
+
+
+def test_prompt_replace_same_source_needs_no_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolve, asked, _ = _resolver_with_answers(monkeypatch, ["replace"])
+    same = DuplicateCandidate(make_stored(), (MatchReason.SOURCE_PATH,))
+    other = DuplicateCandidate(make_stored(), (MatchReason.CONTENT_HASH,))
+    decision = resolve(_Prepared(), [same, other])
+    assert decision.action is DuplicateAction.REPLACE
+    assert decision.target_id is None
+    assert len(asked) == 1
+
+
+def test_prompt_replace_asks_which_of_several(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolve, asked, _ = _resolver_with_answers(monkeypatch, ["replace", "2"])
+    first = DuplicateCandidate(make_stored(), (MatchReason.FILE_HASH,))
+    second = DuplicateCandidate(make_stored(), (MatchReason.CONTENT_HASH,))
+    decision = resolve(_Prepared(), [first, second])
+    assert decision.action is DuplicateAction.REPLACE
+    assert decision.target_id == second.document.id
+    assert len(asked) == 2
+
+
+def test_prompt_end_of_input_cancels(monkeypatch: pytest.MonkeyPatch) -> None:
+    def eof(*args, **kwargs):
+        raise EOFError
+
+    monkeypatch.setattr(index_documents.Prompt, "ask", eof)
+    resolve = index_documents.prompt_resolver(Console(file=io.StringIO()))
+    candidate = DuplicateCandidate(make_stored(), (MatchReason.FILE_HASH,))
+    assert resolve(_Prepared(), [candidate]).action is DuplicateAction.CANCEL
