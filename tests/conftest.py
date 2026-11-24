@@ -1,12 +1,13 @@
-"""Shared pytest fixtures."""
+"""Shared pytest fixtures. Test doubles live in ``tests/fakes.py``."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import psycopg
 import pytest
+from docx import Document
 
 from src.config import get_postgres_url
 from src.database import connect
@@ -44,3 +45,19 @@ def db_conn(postgres_url: str, tmp_path: Path) -> Iterator[psycopg.Connection]:
             conn.execute(
                 "DELETE FROM documents WHERE starts_with(source_path, %s)", (prefix,)
             )
+
+
+@pytest.fixture
+def make_docx(tmp_path: Path) -> Callable[..., Path]:
+    """Return a factory that writes a DOCX with the given paragraphs into ``tmp_path``."""
+
+    def factory(name: str, paragraphs: Sequence[str]) -> Path:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        document = Document()
+        for paragraph in paragraphs:
+            document.add_paragraph(paragraph)
+        document.save(str(path))
+        return path
+
+    return factory
