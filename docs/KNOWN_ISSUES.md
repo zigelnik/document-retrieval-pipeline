@@ -4,7 +4,7 @@ This file tracks known issues in the current implementation: deliberate
 design decisions, accepted limitations, and items deferred to a later
 milestone. It is updated as milestones are completed.
 
-**Last updated:** Milestone 5 (document management, folder indexing, and terminal UX).
+**Last updated:** Milestone 6 (hardening, documentation, and release readiness).
 
 ## Status key
 
@@ -130,6 +130,7 @@ They decide whether indexing real documents works at all on a free API key.
 | FLD-8 | **Per-file and total elapsed times include time spent at prompts** (duplicate and interactive prompts), as for single files (IDX-10). | Durations can overstate processing time in interactive runs. | Limitation |
 | FLD-9 | **Progress output is 3-4 lines per file** (stage lines plus the outcome), and still nothing is shown while one file's chunks are being embedded (TEST-6). | Long output for folders with hundreds of files; the summary table at the end collects the outcomes. | Limitation |
 | FLD-10 | **The interactive prompts (`--interactive`, the per-file duplicate prompt, and the delete confirmation) were verified with scripted Rich prompts in unit tests, not in a real console session.** The non-interactive paths were run for real against the development database. | A terminal-specific rendering problem would not be caught by the tests. | Limitation (manual console check recommended) |
+| FLD-11 | **The batch summary table repeats each failure message in full.** In an 80-column terminal the Details column is about 22 characters wide, so the daily-quota message wraps to about 19 lines per file (seen in Milestone 6 with 4 files). The same message was already printed under each file. | A batch that fails on quota produces a very long summary. Possible fix: show only the first sentence in the table. | Limitation |
 
 ## Document management (`src/document_manager.py`, `manage_documents.py`)
 
