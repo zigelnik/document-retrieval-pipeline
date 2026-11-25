@@ -479,6 +479,25 @@ quota:
 RUN_LIVE_GEMINI_TESTS=1 pytest -m live_gemini   # PowerShell: $env:RUN_LIVE_GEMINI_TESTS="1"; pytest -m live_gemini
 ```
 
+**Latest results** (2026-11-25, Python 3.14.2 on Windows, PostgreSQL 16 + pgvector 0.8):
+
+```text
+Unit tests                         pytest -m "not integration"
+  Passed:   515
+  Failed:   0
+  Skipped:  2      opt-in live Gemini tests
+
+Integration tests                  pytest -m integration
+  Passed:   32
+  Failed:   0
+  Skipped:  1      opt-in live search evaluation
+
+Live Gemini tests                  RUN_LIVE_GEMINI_TESTS=1
+  Embedding tests passed:          2 of 2
+  Known-answer queries:            9
+  Expected section ranked first:   9      similarity 0.6408 to 0.7508
+```
+
 ---
 
 ## Limitations
