@@ -500,25 +500,6 @@ Live Gemini tests                  RUN_LIVE_GEMINI_TESTS=1
 
 ---
 
-## Limitations
-
-- **No OCR.** Scanned or image-only PDFs are rejected with a clear message. DOCX headers, footers, text boxes and images are not extracted.
-- **No answer generation (RAG).** The tool returns the relevant chunks; it doesn't write answers with an LLM.
-- **Exact duplicates only.** Detection uses the path, file hash and text hash. Near-duplicates are not detected, and nothing is replaced automatically.
-- **One active strategy per source file.** Comparing strategies means re-indexing (replacing) the file.
-- **Gemini free-tier quota.** The free tier allows 100 embedded texts per minute and 1,000 per day; every chunk and every query counts. Per-minute limits are waited out automatically; a used-up daily quota fails with the reset time. A failed run still consumes quota for the batches already embedded.
-- **Retrieval quality depends on extraction.** Multi-column PDFs can interleave columns, typographic ligatures (`ﬁ`) are kept, and page numbers are PDF page positions, not printed page labels.
-- **Exact search only.** There is no ANN index, which is fine for the target of hundreds of documents.
-
-Future improvements: OCR, an embedding cache keyed by chunk hash (so retries
-reuse quota), an HNSW index once the dataset needs it, hybrid keyword + vector
-search with reranking, and embedding progress for large files.
-
-The full list, with impact and status for each item, is in
-[docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
-
----
-
 ## Project layout
 
 ```text
@@ -566,3 +547,21 @@ document-retrieval-pipeline/
 | [ROADMAP.md](docs/ROADMAP.md) | Milestones, acceptance criteria, and verification notes |
 | [CLI_REFERENCE.md](docs/CLI_REFERENCE.md) | Every option, exit code, and error message |
 | [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | Limitations and design trade-offs, with status |
+
+---
+
+## Limitations
+
+- **No OCR for scanned PDFs.** Image-only PDFs are rejected with a clear message.
+- **DOCX headers, footers, and embedded objects are not extracted.** Body paragraphs and tables are; text boxes, footnotes, images, and charts are not.
+- **Sentence splitting is heuristic-based.** It is rule-based and English-oriented, so unusual abbreviations or lower-case sentence starts can merge sentences.
+- **Gemini API usage is subject to quotas and external service availability.** Every chunk and every query is one request (the free tier allows 1,000 per day), indexing needs an internet connection, and chunk text and queries leave your machine.
+- **Search returns nearest chunks, not generated answers.** There is no LLM answer step and no relevance threshold; the top *k* chunks are always shown.
+- **Exact duplicates only.** Matching uses the path, the file hash, and the extracted-text hash; near-duplicates are not detected.
+- **One active chunking strategy per file.** Re-indexing with other settings replaces the previous chunks.
+- **PDF text quality varies.** Multi-column layouts can interleave, typographic ligatures (`ﬁ`) and line-break hyphens are kept, and page numbers are PDF page positions rather than printed page labels.
+
+Future improvements: OCR, cleaner PDF text extraction, an embedding cache so
+retries don't spend quota twice, an HNSW index for larger collections, and
+hybrid keyword + vector search with reranking.
+
