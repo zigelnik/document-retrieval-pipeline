@@ -3,8 +3,8 @@
 Run ``python -m src.database`` to verify that the database is reachable, that
 the pgvector extension is installed, and that the schema tables exist.
 
-The repository stores documents with their chunks and runs the exact
-nearest-neighbor vector search used by ``src.search_service``.
+The repository stores, lists, and deletes documents with their chunks and
+runs the exact nearest-neighbor vector search used by ``src.search_service``.
 
 Every SQL statement binds values as psycopg parameters; nothing user-controlled
 is interpolated into SQL text.
@@ -131,15 +131,34 @@ _DOCUMENT_COLUMNS = (
     "split_strategy, chunk_size, overlap, embedding_model, embedding_dimensions"
 )
 
-_SELECT_DUPLICATE_CANDIDATES = f"""
+# Every stored-document read selects the same columns plus its chunk count.
+_SELECT_STORED_DOCUMENTS = f"""
     SELECT d.{_DOCUMENT_COLUMNS.replace(", ", ", d.")},
            d.created_at, d.updated_at,
            (SELECT COUNT(*) FROM document_chunks AS c WHERE c.document_id = d.id)
                AS chunk_count
     FROM documents AS d
+"""
+
+_SELECT_DUPLICATE_CANDIDATES = (
+    _SELECT_STORED_DOCUMENTS
+    + """
     WHERE d.source_path = %s OR d.file_hash = %s OR d.content_hash = %s
     ORDER BY d.created_at, d.id
-"""
+    """
+)
+
+# Filename first (case-insensitive) for easy scanning; the unique source path
+# makes the order deterministic.
+_LIST_DOCUMENTS = _SELECT_STORED_DOCUMENTS + " ORDER BY lower(d.filename), d.source_path"
+
+_GET_DOCUMENT = _SELECT_STORED_DOCUMENTS + " WHERE d.id = %s"
+
+# Locks the row so the chunk count reported for a deletion is the count that
+# the cascade actually deletes (a concurrent replace waits for this transaction).
+_GET_DOCUMENT_FOR_UPDATE = _GET_DOCUMENT + " FOR UPDATE OF d"
+
+_DELETE_DOCUMENT = "DELETE FROM documents WHERE id = %s"
 
 _INSERT_DOCUMENT = f"""
     INSERT INTO documents ({_DOCUMENT_COLUMNS})
@@ -286,6 +305,60 @@ class PostgresDocumentRepository:
                 self._insert_chunks(cur, document, chunks, document_id=document_id)
         except psycopg.Error as exc:
             raise _database_error(exc, f"replace document {document_id}") from None
+
+    def list_documents(self) -> list[StoredDocument]:
+        """Return every stored document with its chunk count, ordered by filename.
+
+        Raises:
+            DatabaseConnectionError: If the connection is lost.
+            DatabaseOperationError: If the query fails.
+        """
+        try:
+            with self._conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(_LIST_DOCUMENTS)
+                rows = cur.fetchall()
+        except psycopg.Error as exc:
+            raise _database_error(exc, "list indexed documents") from None
+        return [_stored_document(row) for row in rows]
+
+    def get_document(self, document_id: UUID) -> StoredDocument | None:
+        """Return one stored document with its chunk count, or ``None`` if absent.
+
+        Raises:
+            DatabaseConnectionError: If the connection is lost.
+            DatabaseOperationError: If the query fails.
+        """
+        try:
+            with self._conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(_GET_DOCUMENT, (document_id,))
+                row = cur.fetchone()
+        except psycopg.Error as exc:
+            raise _database_error(exc, f"look up document {document_id}") from None
+        return _stored_document(row) if row is not None else None
+
+    def delete_document(self, document_id: UUID) -> StoredDocument | None:
+        """Delete a document; its chunks are deleted by the foreign key cascade.
+
+        Runs in one transaction: the row is locked, read (with its chunk
+        count), and deleted. On failure nothing is deleted.
+
+        Returns:
+            The document as it was when deleted, or ``None`` if it did not exist.
+
+        Raises:
+            DatabaseConnectionError: If the connection is lost.
+            DatabaseOperationError: If any statement fails (nothing is deleted).
+        """
+        try:
+            with self._conn.transaction(), self._conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(_GET_DOCUMENT_FOR_UPDATE, (document_id,))
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                cur.execute(_DELETE_DOCUMENT, (document_id,))
+        except psycopg.Error as exc:
+            raise _database_error(exc, f"delete document {document_id}") from None
+        return _stored_document(row)
 
     def count_searchable_chunks(
         self, embedding_model: str, filename: str | None = None

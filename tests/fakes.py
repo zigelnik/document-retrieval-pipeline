@@ -113,6 +113,34 @@ class FakeStore:
         self.replaced.append((document_id, document, list(chunks)))
 
 
+class FakeCatalog:
+    """In-memory document catalog for the document manager; records deletions."""
+
+    def __init__(self, documents: Sequence[StoredDocument] = (), *, error: Exception | None = None):
+        self.documents = list(documents)
+        self.deleted: list[UUID] = []
+        self._error = error
+
+    def list_documents(self) -> list[StoredDocument]:
+        if self._error is not None:
+            raise self._error
+        return sorted(self.documents, key=lambda d: (d.filename.lower(), d.source_path))
+
+    def get_document(self, document_id: UUID) -> StoredDocument | None:
+        if self._error is not None:
+            raise self._error
+        return next((d for d in self.documents if d.id == document_id), None)
+
+    def delete_document(self, document_id: UUID) -> StoredDocument | None:
+        if self._error is not None:
+            raise self._error
+        document = self.get_document(document_id)
+        if document is not None:
+            self.documents.remove(document)
+            self.deleted.append(document_id)
+        return document
+
+
 def make_search_result(**overrides: Any) -> SearchResult:
     """A :class:`SearchResult` with harmless defaults."""
     values: dict[str, Any] = {
