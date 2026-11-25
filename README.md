@@ -529,6 +529,7 @@ document-retrieval-pipeline/
 ├── db/init.sql                  schema: documents, document_chunks, pgvector
 ├── docker-compose.yml           PostgreSQL 16 + pgvector (database only)
 ├── requirements.txt
+├── LICENSE                      MIT
 ├── .env.example                 configuration template (copy to .env)
 │
 ├── tests/
@@ -564,3 +565,11 @@ Future improvements: OCR, cleaner PDF text extraction, an embedding cache so
 retries don't spend quota twice, an HNSW index for larger collections, and
 hybrid keyword + vector search with reranking.
 
+---
+
+## License
+
+[MIT](LICENSE) © 2026 Tal Zigelnik. The license covers this project's code and
+synthetic test documents. `tests/tal/pymanual.pdf` is the *Python Reference
+Manual, Release 2.1.1*, © Python Software Foundation, included as public
+sample data under its own license.
