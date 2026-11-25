@@ -170,7 +170,7 @@ python -m src.database             # health check: should end with "Database hea
 | Variable | Purpose |
 |---|---|
 | `GEMINI_API_KEY` | Gemini Developer API key used for all embeddings. |
-| `POSTGRES_URL` | Connection URL used by the app, e.g. `postgresql://document_app:PASSWORD@localhost:5432/document_retrieval`. Its user, password, database and port must match the values below. |
+| `POSTGRES_URL` | Connection URL used by the app, e.g. `postgresql://document_app:PASSWORD@127.0.0.1:5432/document_retrieval`. Its user, password, database and port must match the values below. Use `127.0.0.1`, not `localhost`: the database listens on IPv4 localhost only. |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` | Used by Docker Compose to create the database. |
 
 `.env` is git-ignored. Secrets are never printed: error messages name the
