@@ -186,7 +186,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     errors = Console(stderr=True, highlight=False, soft_wrap=True)
 
     try:
-        embedder = GeminiEmbedder()
+        # Rate-limit waits go to stderr, keeping stdout for the results.
+        embedder = GeminiEmbedder(
+            notify=lambda message: errors.print(f"[dim]{escape(message)}...[/dim]")
+        )
         with connect(autocommit=True) as conn:
             service = SearchService(PostgresDocumentRepository(conn), embedder)
             response = service.search(args.query, args.top_k, filename=args.filename)

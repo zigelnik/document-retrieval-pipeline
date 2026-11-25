@@ -79,7 +79,11 @@ def fake_runtime(monkeypatch: pytest.MonkeyPatch):
         runtime["connect_kwargs"] = kwargs
         return contextlib.nullcontext(object())
 
-    monkeypatch.setattr(search, "GeminiEmbedder", lambda: runtime["embedder"])
+    def fake_embedder(**kwargs):
+        runtime["embedder_kwargs"] = kwargs
+        return runtime["embedder"]
+
+    monkeypatch.setattr(search, "GeminiEmbedder", fake_embedder)
     monkeypatch.setattr(search, "connect", fake_connect)
     monkeypatch.setattr(search, "PostgresDocumentRepository", lambda conn: runtime["store"])
     return runtime
@@ -197,7 +201,7 @@ def test_main_reports_errors_without_traceback(
     fake_runtime["store"] = FakeSearchStore([make_search_result()])
     fake_runtime["embedder"] = FakeEmbedder(error=error)
     if isinstance(error, ConfigurationError):
-        def missing_key():
+        def missing_key(**kwargs):
             raise error
 
         monkeypatch.setattr(search, "GeminiEmbedder", missing_key)
@@ -208,6 +212,18 @@ def test_main_reports_errors_without_traceback(
     assert code == 1
     assert f"Error: {error}" in err
     assert "Traceback" not in err
+
+
+def test_main_reports_rate_limit_waits_on_stderr(fake_runtime, capsys) -> None:
+    fake_runtime["store"] = FakeSearchStore([make_search_result()])
+
+    assert search.main(["--query", "vpn"]) == 0
+    notify = fake_runtime["embedder_kwargs"]["notify"]
+    notify("Gemini per-minute rate limit reached; waiting 18 s before retrying (wait 1 of 5)")
+
+    captured = capsys.readouterr()
+    assert "waiting 18 s before retrying (wait 1 of 5)..." in captured.err
+    assert "waiting 18 s" not in captured.out  # stdout stays reserved for results
 
 
 def test_main_interrupt_exits_130(fake_runtime, capsys) -> None:

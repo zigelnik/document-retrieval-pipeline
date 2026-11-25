@@ -45,6 +45,19 @@ class EmbeddingInputTooLongError(EmbeddingError):
     """An input text exceeds the embedding model's per-input token limit."""
 
 
+class EmbeddingQuotaExceededError(EmbeddingError):
+    """The Gemini API quota is used up and waiting a short time will not help.
+
+    Raised immediately when the daily quota is exhausted (or the API asks for
+    a long wait), and after the bounded waits for the per-minute limit run out.
+    ``retry_after_seconds`` is the wait the API suggested, if it gave one.
+    """
+
+    def __init__(self, message: str, *, retry_after_seconds: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
 class DatabaseOperationError(DocumentPipelineError):
     """A database query or write failed; any open transaction was rolled back."""
 

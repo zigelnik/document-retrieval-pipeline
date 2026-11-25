@@ -279,6 +279,7 @@ python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX
 | `ChunkingValidationError` | Invalid strategy, chunk size, or overlap |
 | `EmbeddingError` | Embeddings could not be generated or are invalid |
 | `EmbeddingInputTooLongError` | (subclass of `EmbeddingError`) Input exceeds the 2,048-token limit |
+| `EmbeddingQuotaExceededError` | (subclass of `EmbeddingError`) Gemini quota used up: daily quota, a long suggested wait, or per-minute waits exhausted. Has `retry_after_seconds`. |
 | `DuplicateDocumentError` | A duplicate was found and the requested action cannot be applied safely |
 | `DocumentNotFoundError` | A referenced stored document does not exist |
 | `SearchValidationError` | Empty query, top-k outside 1-100, or empty filename filter (service API; `search.py` reports these as usage errors, exit 2) |
@@ -373,14 +374,25 @@ API failures. The format is `Could not <generate embeddings|count tokens>: Gemin
 | Case | Retried? | Hint |
 |---|---|---|
 | 401/403, or reason `API_KEY_INVALID`/`API_KEY_EXPIRED`/`PERMISSION_DENIED` | no | `authentication failed. Check that GEMINI_API_KEY is a valid Gemini API key.` |
-| 429 rate limit or quota | yes | `rate limit or quota exceeded, and retries with backoff did not succeed. Wait a minute and try again, or check your Gemini API quota.` |
-| 408/500/502/503/504 | yes | `the Gemini service is unavailable or timed out after retries. Try again later.` |
+| 408/500/502/503/504 | yes (SDK) | `the Gemini service is unavailable or timed out after retries. Try again later.` |
 | Other 4xx (invalid request) | no | `the request was rejected.` |
 | Network or transport error, unexpected SDK failure | yes for connection errors/timeouts | `Could not <action>: the request to the Gemini API failed (<Class>). Check your internet connection and try again.` |
 
-Retry policy (SDK `HttpRetryOptions`): 5 attempts in total, backoff of about
-4, 8, 16, 32 seconds (capped at 60) plus up to 1 second of jitter. The
-request timeout is 60 seconds.
+Retry policy for transient errors (SDK `HttpRetryOptions`): 5 attempts in
+total, backoff of about 4, 8, 16, 32 seconds (capped at 60) plus up to 1 second
+of jitter. The request timeout is 60 seconds.
+
+Rate limits (HTTP 429) are handled by `GeminiEmbedder`, using the quota
+details in the response. All end in `EmbeddingQuotaExceededError` (a subclass
+of `EmbeddingError`), exit 1:
+
+| Case | Behaviour | Message (abridged) |
+|---|---|---|
+| Daily quota used up (`…PerDay…` quota ID) | Fails at once, no retry | `… (429 RESOURCE_EXHAUSTED): the daily quota (1,000 requests per day) is used up. Every chunk and every search query counts as one request. Retrying now cannot succeed; the API asks to wait about 19 h 17 min (around 09:59 local time). Check your quota at https://ai.dev/rate-limit.` |
+| Per-minute limit (`…PerMinute…`) | Waits the API's `retryDelay` + 1 s (30 s if none given) and resends the same batch, up to 5 times. Each wait is printed: `Gemini per-minute rate limit (100 requests per minute) reached; waiting 18 s before retrying (wait 1 of 5)...` | After 5 waits: `… the per-minute rate limit (100 requests per minute) was still exceeded after waiting 5 times. Wait a minute and try again; a larger chunk size means fewer requests. …` |
+| Suggested wait above 120 s | Fails at once | `… the rate limit is exceeded; the API asks to wait about N min. …` |
+
+`search.py` prints wait messages on stderr, keeping stdout for results.
 
 Response validation (any failure rejects the whole document):
 

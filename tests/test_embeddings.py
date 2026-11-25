@@ -26,14 +26,25 @@ from src.embeddings import (
     DOCUMENT_TASK_TYPE,
     MAX_BATCH_SIZE,
     QUERY_TASK_TYPE,
+    RATE_LIMIT_DEFAULT_WAIT_SECONDS,
+    RATE_LIMIT_MAX_RETRIES,
+    RATE_LIMIT_MAX_WAIT_SECONDS,
+    RATE_LIMIT_WAIT_MARGIN_SECONDS,
     RETRY_ATTEMPTS,
     TOKEN_OVERHEAD_MARGIN,
     GeminiEmbedder,
+    RateLimit,
     create_gemini_client,
     default_http_options,
+    rate_limit_info,
     token_upper_bound,
 )
-from src.exceptions import ConfigurationError, EmbeddingError, EmbeddingInputTooLongError
+from src.exceptions import (
+    ConfigurationError,
+    EmbeddingError,
+    EmbeddingInputTooLongError,
+    EmbeddingQuotaExceededError,
+)
 
 DIMS = 768
 FAKE_API_KEY = "fake-key-s3cret"
@@ -443,7 +454,6 @@ def test_invalid_api_key_error_is_controlled_and_safe() -> None:
     ("error", "expected"),
     [
         (api_error(403, "PERMISSION_DENIED"), "authentication failed"),
-        (api_error(429, "RESOURCE_EXHAUSTED"), "rate limit or quota exceeded"),
         (api_error(503, "UNAVAILABLE"), "service is unavailable"),
         (api_error(500, "INTERNAL"), "service is unavailable"),
         (api_error(400, "INVALID_ARGUMENT"), "request was rejected"),
@@ -475,6 +485,165 @@ def test_failure_in_later_batch_returns_no_partial_result() -> None:
     assert len(models.embed_calls) == 2
 
 
+# --- Rate limits (HTTP 429) ---------------------------------------------------
+
+MINUTE_QUOTA_ID = "EmbedContentRequestsPerMinutePerUserPerProjectPerModel-FreeTier"
+DAY_QUOTA_ID = "EmbedContentRequestsPerDayPerUserPerProjectPerModel-FreeTier"
+
+
+def quota_details(*violations: tuple[str, str], retry_delay: str | None = None) -> list[dict]:
+    """``google.rpc`` details shaped like a real Gemini 429 response."""
+    details: list[dict[str, Any]] = [
+        {"@type": "type.googleapis.com/google.rpc.Help", "links": [{"url": "https://ai.google.dev"}]},
+        {
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            "violations": [
+                {
+                    "quotaMetric": "generativelanguage.googleapis.com/embed_content_free_tier_requests",
+                    "quotaId": quota_id,
+                    "quotaDimensions": {"location": "global", "model": "gemini-embedding-1.0"},
+                    "quotaValue": value,
+                }
+                for quota_id, value in violations
+            ],
+        },
+    ]
+    if retry_delay is not None:
+        details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry_delay})
+    return details
+
+
+def quota_error(*violations: tuple[str, str], retry_delay: str | None = None) -> genai_errors.APIError:
+    error = {
+        "code": 429,
+        "status": "RESOURCE_EXHAUSTED",
+        "message": "You exceeded your current quota.",
+        "details": quota_details(*violations, retry_delay=retry_delay),
+    }
+    return genai_errors.ClientError(429, {"error": error})
+
+
+def per_minute_error(retry_delay: str | None = "17s") -> genai_errors.APIError:
+    return quota_error((MINUTE_QUOTA_ID, "100"), retry_delay=retry_delay)
+
+
+def daily_error() -> genai_errors.APIError:
+    return quota_error((DAY_QUOTA_ID, "1000"), retry_delay="70232s")
+
+
+def recording_embedder(models: FakeModels, **kwargs: Any) -> tuple[GeminiEmbedder, list[float], list[str]]:
+    """An embedder whose waits and notifications are recorded instead of performed."""
+    sleeps: list[float] = []
+    notes: list[str] = []
+    embedder, _ = make_embedder(models, sleep=sleeps.append, notify=notes.append, **kwargs)
+    return embedder, sleeps, notes
+
+
+def test_rate_limit_info_reads_period_limit_and_retry_delay() -> None:
+    assert rate_limit_info(per_minute_error("17.5s")) == RateLimit("minute", 100, 17.5)
+    assert rate_limit_info(daily_error()) == RateLimit("day", 1000, 70232.0)
+    assert rate_limit_info(api_error(429, "RESOURCE_EXHAUSTED")) == RateLimit(None, None, None)
+    assert rate_limit_info(api_error(503, "UNAVAILABLE")) is None
+
+
+def test_daily_violation_wins_over_per_minute_violation() -> None:
+    error = quota_error((MINUTE_QUOTA_ID, "100"), (DAY_QUOTA_ID, "1000"), retry_delay="5s")
+    assert rate_limit_info(error) == RateLimit("day", 1000, 5.0)
+
+
+def test_daily_quota_fails_fast_without_waiting() -> None:
+    models = FakeModels(embed_errors=[daily_error()])
+    embedder, sleeps, notes = recording_embedder(models)
+
+    with pytest.raises(EmbeddingQuotaExceededError) as exc_info:
+        embedder.embed_documents(["secret chunk text"])
+
+    message = str(exc_info.value)
+    assert sleeps == [] and notes == []
+    assert len(models.embed_calls) == 1
+    assert "429 RESOURCE_EXHAUSTED" in message
+    assert "daily quota (1,000 requests per day) is used up" in message
+    assert "Retrying now cannot succeed" in message
+    assert "about 19 h 31 min (around " in message
+    assert "secret chunk text" not in message and FAKE_API_KEY not in message
+    assert exc_info.value.retry_after_seconds == 70232.0
+    assert isinstance(exc_info.value, EmbeddingError)  # callers catching EmbeddingError still work
+
+
+def test_daily_quota_on_search_query_fails_fast() -> None:
+    embedder, sleeps, _ = recording_embedder(FakeModels(embed_errors=[daily_error()]))
+
+    with pytest.raises(EmbeddingQuotaExceededError, match="daily quota"):
+        embedder.embed_query("how to read from file?")
+    assert sleeps == []
+
+
+def test_per_minute_limit_waits_suggested_delay_then_resends_same_batch() -> None:
+    models = FakeModels(embed_errors=[per_minute_error("17s"), None])
+    embedder, sleeps, notes = recording_embedder(models)
+
+    vectors = embedder.embed_documents(["first", "second"])
+
+    assert [v[0] for v in vectors] == [text_id("first"), text_id("second")]
+    assert sleeps == [17.0 + RATE_LIMIT_WAIT_MARGIN_SECONDS]
+    assert [call["contents"] for call in models.embed_calls] == [["first", "second"]] * 2
+    assert notes == [
+        "Gemini per-minute rate limit (100 requests per minute) reached; "
+        f"waiting 18 s before retrying (wait 1 of {RATE_LIMIT_MAX_RETRIES})"
+    ]
+
+
+def test_rate_limit_waits_happen_per_batch_and_keep_order() -> None:
+    models = FakeModels(embed_errors=[None, per_minute_error("3s"), None])
+    embedder, sleeps, _ = recording_embedder(models, batch_size=2)
+
+    vectors = embedder.embed_documents(["a", "b", "c", "d"])
+
+    assert [v[0] for v in vectors] == [text_id(t) for t in "abcd"]
+    assert [call["contents"] for call in models.embed_calls] == [["a", "b"], ["c", "d"], ["c", "d"]]
+    assert sleeps == [4.0]
+
+
+def test_per_minute_waits_are_bounded() -> None:
+    models = FakeModels(embed_errors=[per_minute_error("10s")] * (RATE_LIMIT_MAX_RETRIES + 1))
+    embedder, sleeps, notes = recording_embedder(models)
+
+    with pytest.raises(EmbeddingQuotaExceededError) as exc_info:
+        embedder.embed_query("query")
+
+    assert len(sleeps) == len(notes) == RATE_LIMIT_MAX_RETRIES
+    assert len(models.embed_calls) == RATE_LIMIT_MAX_RETRIES + 1
+    assert f"still exceeded after waiting {RATE_LIMIT_MAX_RETRIES} times" in str(exc_info.value)
+
+
+def test_long_suggested_wait_is_not_waited_out() -> None:
+    error = quota_error(retry_delay=f"{RATE_LIMIT_MAX_WAIT_SECONDS + 480:.0f}s")  # 10 min
+    embedder, sleeps, _ = recording_embedder(FakeModels(embed_errors=[error]))
+
+    with pytest.raises(EmbeddingQuotaExceededError, match="asks to wait about 10 min"):
+        embedder.embed_query("query")
+    assert sleeps == []
+
+
+def test_rate_limit_without_details_uses_default_wait() -> None:
+    models = FakeModels(embed_errors=[api_error(429, "RESOURCE_EXHAUSTED"), None])
+    embedder, sleeps, notes = recording_embedder(models)
+
+    embedder.embed_query("query")
+
+    assert sleeps == [RATE_LIMIT_DEFAULT_WAIT_SECONDS]
+    assert notes[0].startswith("Gemini rate limit reached; waiting 30 s")
+
+
+def test_rate_limit_on_count_tokens_is_handled_too() -> None:
+    models = FakeModels(token_count=10, count_error=daily_error())
+    embedder, sleeps, _ = recording_embedder(models)
+
+    with pytest.raises(EmbeddingQuotaExceededError, match="Could not count tokens: .*daily quota"):
+        embedder.embed_documents(["x" * 3000])  # long enough to need countTokens
+    assert sleeps == [] and models.embed_calls == []
+
+
 # --- Client construction ----------------------------------------------------
 
 
@@ -501,8 +670,10 @@ def test_default_http_options_bound_retries_to_transient_errors() -> None:
     assert 1 < retry.attempts <= 5
     assert retry.initial_delay > 0 and retry.max_delay >= retry.initial_delay
     assert retry.exp_base > 1 and retry.jitter > 0
-    assert {429, 500, 502, 503, 504} <= set(retry.http_status_codes)
+    assert {408, 500, 502, 503, 504} <= set(retry.http_status_codes)
     assert not {400, 401, 403, 404} & set(retry.http_status_codes)
+    # 429 is handled by GeminiEmbedder (quota-aware), not by blind SDK backoff.
+    assert 429 not in retry.http_status_codes
 
 
 # --- Real SDK over an in-memory HTTP transport (no network) -----------------
@@ -531,14 +702,15 @@ class _RecordingTransport:
         return _http_module().Response(status, json=body)
 
 
-def _sdk_embedder(transport: _RecordingTransport) -> GeminiEmbedder:
+def _sdk_embedder(transport: _RecordingTransport, sleeps: list[float] | None = None) -> GeminiEmbedder:
     http = _http_module()
     base = default_http_options().retry_options
     options = types.HttpOptions(
         httpx_client=http.Client(transport=http.MockTransport(transport)),
         retry_options=base.model_copy(update={"initial_delay": 0.0, "max_delay": 0.0, "jitter": 0.0}),
     )
-    return GeminiEmbedder(create_gemini_client(FAKE_API_KEY, http_options=options))
+    sleep = sleeps.append if sleeps is not None else (lambda seconds: None)
+    return GeminiEmbedder(create_gemini_client(FAKE_API_KEY, http_options=options), sleep=sleep)
 
 
 def _ok_body(count: int) -> dict[str, Any]:
@@ -576,15 +748,35 @@ def test_sdk_request_payload_for_query() -> None:
     assert request["model"] == "models/gemini-embedding-001"
 
 
-def test_sdk_retries_rate_limit_then_succeeds() -> None:
-    transport = _RecordingTransport(
-        [(429, _error_body(429, "RESOURCE_EXHAUSTED")), (200, _ok_body(1))]
-    )
+def _quota_body(*violations: tuple[str, str], retry_delay: str) -> dict[str, Any]:
+    body = _error_body(429, "RESOURCE_EXHAUSTED")
+    body["error"]["details"] = quota_details(*violations, retry_delay=retry_delay)
+    return body
 
-    vector = _sdk_embedder(transport).embed_query("query")
+
+def test_sdk_per_minute_rate_limit_waits_suggested_delay_then_succeeds() -> None:
+    transport = _RecordingTransport(
+        [(429, _quota_body((MINUTE_QUOTA_ID, "100"), retry_delay="17s")), (200, _ok_body(1))]
+    )
+    sleeps: list[float] = []
+
+    vector = _sdk_embedder(transport, sleeps).embed_query("query")
 
     assert len(vector) == DIMS
     assert len(transport.requests) == 2
+    assert sleeps == [17.0 + RATE_LIMIT_WAIT_MARGIN_SECONDS]  # the API's delay, not SDK backoff
+
+
+def test_sdk_daily_quota_is_not_retried() -> None:
+    transport = _RecordingTransport(
+        [(429, _quota_body((DAY_QUOTA_ID, "1000"), retry_delay="70232s"))]
+    )
+    sleeps: list[float] = []
+
+    with pytest.raises(EmbeddingQuotaExceededError, match="daily quota"):
+        _sdk_embedder(transport, sleeps).embed_query("query")
+    assert len(transport.requests) == 1  # neither the SDK nor the embedder retried
+    assert sleeps == []
 
 
 def test_sdk_does_not_retry_permanent_errors() -> None:
