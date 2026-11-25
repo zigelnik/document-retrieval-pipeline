@@ -458,3 +458,23 @@ then showed 4 documents and 11 chunks before the delete, and 3 documents and
 9 chunks after it.
 
 </details>
+
+---
+
+## Tests
+
+```bash
+pytest -m "not integration"   # unit tests: no database, no API key, no network
+pytest -m integration         # PostgreSQL integration tests: needs `docker compose up -d`
+pytest                        # both (integration tests skip if the database is unreachable)
+```
+
+Unit tests replace Gemini with a fake embedder. Integration tests use the
+database in `POSTGRES_URL`, but they only write documents under pytest's
+temporary directory, or into private temporary tables, so they never touch
+your indexed documents. Live Gemini tests are opt-in because they use API
+quota:
+
+```bash
+RUN_LIVE_GEMINI_TESTS=1 pytest -m live_gemini   # PowerShell: $env:RUN_LIVE_GEMINI_TESTS="1"; pytest -m live_gemini
+```
