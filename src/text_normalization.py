@@ -4,10 +4,15 @@
 does not remove headers, footers, numbers, or punctuation, because such
 heuristics can delete meaningful content.
 
-:func:`remove_toc_entries` is the one narrow, documented exception: it drops
-table-of-contents entry lines (title, dot leader, page number). Such lines
-carry no answers but pack many section titles into a small chunk, so they
-outrank real content in semantic search.
+Two narrow, documented exceptions remove text that is an extraction artifact
+rather than content:
+
+- :func:`remove_toc_entries` drops table-of-contents entry lines (title, dot
+  leader, page number). Such lines carry no answers but pack many section
+  titles into a small chunk, so they outrank real content in semantic search.
+- :func:`collapse_repeated_text` collapses a phrase that a PDF drew several
+  times on top of itself (overlay/chart glitches), which extraction returns
+  as copies glued together or stacked on consecutive lines.
 """
 
 from __future__ import annotations
@@ -49,6 +54,17 @@ _TOC_HEADING = re.compile(r"(?:table of )?contents:?", re.IGNORECASE)
 # Fewer candidate lines than this in one block are left alone: a lone
 # "Total ...... 42" is more likely data than a ToC.
 _MIN_TOC_ENTRIES = 3
+# A phrase of 20-300 characters repeated 3+ times back to back, with the copies
+# glued together or separated only by newlines. The phrase starts at a word
+# start and ends in a word character or closing punctuation, so space-separated
+# table cells ("Steel Steel Steel", "Polyester powder coat Polyester ...") can
+# never match through a rotated phrase that hides the separating space.
+_REPEATED_PHRASE = re.compile(
+    r"(?<!\w)(\S.{18,298}?[\w.,:;!?)\]}”’\"'])(?:\n*\1){2,}"
+)
+# A repeated phrase must have this many distinct letters, which excludes
+# runs of dots and short repeated table headers such as "Yrs Old".
+_MIN_PHRASE_LETTERS = 8
 
 
 def clean_text(text: str) -> str:
@@ -66,6 +82,25 @@ def clean_text(text: str) -> str:
     text = _SPACES_AROUND_NEWLINE.sub("\n", text)
     text = _EXTRA_BLANK_LINES.sub("\n\n", text)
     return text.strip()
+
+
+def collapse_repeated_text(text: str) -> str:
+    """Replace a phrase repeated 3+ times back to back with a single copy.
+
+    Targets PDF overlay glitches, e.g. ``"previous surveyprevious survey
+    previous survey..."`` or the same line stacked three times. Only copies
+    that are glued together or separated by newlines are collapsed; copies
+    separated by spaces on one line (identical table cells) are kept, as are
+    a phrase that appears only twice and short or letter-poor phrases.
+    Expects text that has already been through :func:`clean_text`.
+    """
+
+    def single_copy(match: re.Match[str]) -> str:
+        phrase = match.group(1)
+        letters = {char for char in phrase.lower() if char.isalpha()}
+        return phrase if len(letters) >= _MIN_PHRASE_LETTERS else match.group()
+
+    return _REPEATED_PHRASE.sub(single_copy, text)
 
 
 def remove_toc_entries(text: str) -> str:

@@ -5,6 +5,13 @@ All sizes are measured in characters (not tokens). Every strategy returns
 contiguous slice of the source: chunks are non-empty, ordered, trimmed of
 surrounding whitespace, and never longer than ``chunk_size``.
 
+When a unit longer than ``chunk_size`` is split at word boundaries, a last
+piece shorter than :data:`MIN_CHUNK_CHARS` is avoided by re-splitting the last
+two pieces evenly. In :func:`chunk_document`, a chunk shorter than
+:data:`MIN_PAGE_FRAGMENT_CHARS` that is a whole PDF page on its own (a stray
+page number or "Page 1 of 2") is dropped, unless it is the document's only
+chunk.
+
 These functions are pure: no I/O and no global state.
 """
 
@@ -16,6 +23,10 @@ from src.exceptions import ChunkingValidationError
 from src.models import Chunk, ExtractedDocument
 
 SPLIT_STRATEGIES: tuple[str, ...] = ("overlap", "sentence", "paragraph")
+# The word-boundary fallback avoids a last piece shorter than this.
+MIN_CHUNK_CHARS = 80
+# A chunk shorter than this that is a whole PDF page on its own is dropped.
+MIN_PAGE_FRAGMENT_CHARS = 50
 
 Span = tuple[int, int]
 
@@ -98,10 +109,15 @@ def chunk_document(
 ) -> list[Chunk]:
     """Chunk an extracted document, attaching the starting page to each chunk.
 
+    Short whole-page fragments are dropped (see the module docstring), so
+    chunk indexes are renumbered to stay contiguous.
+
     Raises:
         ChunkingValidationError: If the strategy or settings are invalid.
     """
     text = document.text
+    spans = split_text(text, strategy, chunk_size, overlap)
+    kept = [span for span in spans if not _is_page_fragment(document, span)] or spans
     return [
         Chunk(
             index=index,
@@ -110,7 +126,7 @@ def chunk_document(
             end_char=end,
             page_number=document.page_number_at(start),
         )
-        for index, (start, end) in enumerate(split_text(text, strategy, chunk_size, overlap))
+        for index, (start, end) in enumerate(kept)
     ]
 
 
@@ -181,6 +197,33 @@ def _paragraph_units(text: str, chunk_size: int) -> list[Span]:
     return units
 
 
+def _balance_tail(text: str, spans: list[Span]) -> list[Span]:
+    """Re-split the last two windows evenly if the last is shorter than :data:`MIN_CHUNK_CHARS`.
+
+    Used on the word-boundary windows of one oversized unit, so its tail does
+    not become a fragment like ``"good thing."``. The cut moves back to the
+    nearest whitespace; without one the windows are left unchanged.
+    """
+    if len(spans) < 2 or spans[-1][1] - spans[-1][0] >= MIN_CHUNK_CHARS:
+        return spans
+    first_start, last_end = spans[-2][0], spans[-1][1]
+    cut = _last_whitespace(text, first_start, first_start + (last_end - first_start) // 2)
+    if not text[cut].isspace():
+        return spans
+    left_end = cut
+    while text[left_end - 1].isspace():
+        left_end -= 1
+    return spans[:-2] + [(first_start, left_end), (_skip_ws(text, cut, last_end), last_end)]
+
+
+def _is_page_fragment(document: ExtractedDocument, span: Span) -> bool:
+    """True for a short chunk that is the entire text of one PDF page."""
+    start, end = span
+    if end - start >= MIN_PAGE_FRAGMENT_CHARS or document.page_number_at(start) is None:
+        return False
+    return document.segment_bounds_at(start) == span
+
+
 def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -241,7 +284,8 @@ def _pack_units(text: str, units: list[Span], chunk_size: int) -> list[Span]:
     When a chunk must be closed and its last unit is heading-like, that unit
     is carried over to start the next chunk, provided it fits there together
     with the next unit. A unit longer than ``chunk_size`` is emitted on its
-    own, split at word boundaries.
+    own, split at word boundaries (with a balanced tail, see
+    :func:`_balance_tail`).
     """
     spans: list[Span] = []
     current: list[Span] = []
@@ -254,7 +298,7 @@ def _pack_units(text: str, units: list[Span], chunk_size: int) -> list[Span]:
     for start, end in units:
         if end - start > chunk_size:
             flush()
-            spans.extend(_window_spans(text, start, end, chunk_size, 0))
+            spans.extend(_balance_tail(text, _window_spans(text, start, end, chunk_size, 0)))
         elif not current or end - current[0][0] <= chunk_size:
             current.append((start, end))
         else:

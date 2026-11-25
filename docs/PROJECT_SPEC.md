@@ -178,6 +178,12 @@ All chunk sizes and overlap values are in characters. Chunks must be non-empty, 
 - Pack consecutive paragraphs until adding another paragraph would exceed `chunk_size`.
 - If one paragraph exceeds `chunk_size`, split it at word boundaries as a fallback.
 
+### Short fragments
+
+- `chunk_size` stays a hard maximum; short fragments are never fixed by exceeding it.
+- When the word-boundary fallback for an oversized sentence/paragraph would leave a last piece under 80 characters, the last two pieces are re-split evenly at a word boundary.
+- A PDF chunk under 50 characters that is the entire text of its page (a stray page number, "Page 1 of 2") is dropped and chunk indexes are renumbered. A document's only chunk is never dropped.
+
 ### Chunk provenance
 
 - PDF chunks should retain the first/source page number where the chunk begins when available.
@@ -213,6 +219,7 @@ All chunk sizes and overlap values are in characters. Chunks must be non-empty, 
   - PDF: only front-matter pages (the first `max(15, ceil(pages / 3))`) are filtered. It runs on the raw layout text, so a line holding body text beside a ToC column (a wide gap after 20+ characters) is kept.
   - DOCX: paragraphs with Word's built-in ToC styles (`TOC 1`-`TOC 9`, `TOC Heading`) are skipped as well.
   - A `Contents` / `Table of Contents` heading is removed only together with its entries.
+- A second narrow exception: collapse a phrase (20-300 characters, at least 8 distinct letters) that appears 3+ times back to back, glued together or on consecutive lines, to one copy. This is a PDF overlay glitch (the same text drawn several times in one place). Copies separated by spaces on one line are identical table cells and are kept.
 - Treat a corrupted/unreadable file as an extraction error, not as an empty document.
 
 ## 7. Embedding configuration and data flow

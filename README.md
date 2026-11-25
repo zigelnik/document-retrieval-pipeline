@@ -212,6 +212,16 @@ list. Documents indexed before this filter keep their old chunks until you
 re-index them with `--on-duplicate replace`. They are still recognized as
 duplicates by path and file hash, although their extracted-text hash changes.
 
+Two more clean-ups keep noise out of the index (and off your Gemini quota):
+
+- A phrase that a PDF drew several times on top of itself
+  (`...previous surveyprevious surveyprevious survey`) is collapsed to one copy.
+- A PDF page whose whole text is under 50 characters (`7`, `Page 1 of 2`) is not
+  indexed as its own chunk.
+
+When a paragraph or sentence longer than `--chunk-size` is split at word
+boundaries, the last two pieces are balanced so the tail is not a fragment.
+
 <details>
 <summary><b>Choosing a strategy</b>: trade-offs and measured results (click to expand)</summary>
 
@@ -617,6 +627,7 @@ document-retrieval-pipeline/
   - It is skipped for a ToC printed after the PDF's front matter, and for ToC lines with no dot leader.
   - The first line of a ToC title that wraps onto two lines is left behind, as is an entry whose page number is glued to the next word (`Information....5In`).
   - Inside the front matter, a run of 3+ dotted lines ending in increasing integers (e.g. a dotted price list) would be treated as a ToC and removed.
+- **Some short chunks remain.** `--chunk-size` is a hard maximum, so a short running footer or heading sitting between a full chunk and an oversized paragraph stays a chunk of its own. A divider page with a title under 50 characters is not indexed.
 
 Future improvements: OCR, cleaner PDF text extraction, an embedding cache so
 retries don't spend quota twice, an HNSW index for larger collections, and

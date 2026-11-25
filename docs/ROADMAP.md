@@ -280,6 +280,28 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 
 ---
 
+## Post-release enhancement - Short fragments and repeated text
+
+**Status:** [x] Complete and verified
+
+**Why:** Tiny chunks (word-split tails, stray page numbers) and PDF overlay glitches (`0049-pdf.pdf`: one phrase glued four times) add noise to the index and cost one Gemini request each.
+
+- [x] `collapse_repeated_text()` in `text_normalization.py`, applied during PDF and DOCX extraction. It collapses a 20-300 character phrase that appears 3+ times glued together or on consecutive lines. Space-separated repeats (table cells) are kept.
+- [x] Word-boundary fallback in `chunking.py`: a last piece under 80 characters is avoided by re-splitting the last two pieces evenly. `chunk_size` stays a hard maximum.
+- [x] `chunk_document()` drops a PDF chunk under 50 characters that is the entire text of its page, unless it is the document's only chunk.
+- [x] Unit tests (no network, no database).
+- [x] Spec, README, and limitations updated.
+
+**Not done as originally proposed:** "merge a short fragment into the preceding chunk". Chunks are packed greedily, so a short chunk exists because its neighbour was already full. Merging would exceed `chunk_size`. A merge pass that respects `chunk_size` was built and measured: it merged 0 chunks on the sample folder, so it was removed.
+
+**Verification:** Full unit suite: 606 passed, 3 skipped (live Gemini tests). Before this change: 585 passed, 3 skipped. Sample folder (about 100 PDFs, extraction and chunking only, no API calls), `chunk_size` 1000:
+- Chunks under 80 characters: `paragraph` 42 -> 22, `sentence` 36 -> 17, `overlap` 1 -> 1.
+- Repeated-text collapse changed 3 pages, all overlay glitches (0049 p1-2, 0053 p3); identical table cells in 0045/0050 were kept.
+- One divider page was dropped (`0044` p4, "PIONEERS OF PARTICIPATION CASE STUDIES").
+- Re-indexing and live search were not re-run.
+
+---
+
 ## Final release checklist
 
 - [x] Single PDF indexing command works.

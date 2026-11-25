@@ -55,8 +55,18 @@ class ExtractedDocument:
         """Return the page number of the segment containing character ``offset``."""
         if not self.segments:
             return None
-        index = max(bisect_right(self._segment_starts, offset) - 1, 0)
-        return self.segments[index].page_number
+        return self.segments[self._segment_index_at(offset)].page_number
+
+    def segment_bounds_at(self, offset: int) -> tuple[int, int] | None:
+        """Return ``(start, end)`` in :attr:`text` of the segment containing ``offset``."""
+        if not self.segments:
+            return None
+        index = self._segment_index_at(offset)
+        start = self._segment_starts[index]
+        return start, start + len(self.segments[index].text)
+
+    def _segment_index_at(self, offset: int) -> int:
+        return max(bisect_right(self._segment_starts, offset) - 1, 0)
 
 
 @dataclass(frozen=True)

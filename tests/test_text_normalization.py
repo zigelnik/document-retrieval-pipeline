@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.text_normalization import clean_text, remove_toc_entries
+from src.text_normalization import clean_text, collapse_repeated_text, remove_toc_entries
 
 
 def test_unicode_is_normalized_to_nfc() -> None:
@@ -178,3 +178,47 @@ def test_toc_removal_is_idempotent() -> None:
 
 def test_toc_removal_of_empty_text() -> None:
     assert remove_toc_entries("") == ""
+
+
+# --- Repeated-phrase collapsing -------------------------------------------------
+
+_PHRASE = "indicates a variation in question wording from your previous survey"
+
+
+def test_glued_overlay_copies_collapse_to_one() -> None:
+    text = f"Ranked by difference.\n^^^^{_PHRASE * 4}\nindicates significance"
+    assert collapse_repeated_text(text) == f"Ranked by difference.\n^^^^{_PHRASE}\nindicates significance"
+
+
+def test_copies_stacked_on_consecutive_lines_collapse_to_one() -> None:
+    line = "Strength of association with engagement:"
+    text = "Intro.\n" + "\n".join([line] * 3)
+    assert collapse_repeated_text(text) == f"Intro.\n{line}"
+
+
+def test_several_repeated_phrases_in_one_text_are_each_collapsed() -> None:
+    other = "indicates statistically significant difference from comparison"
+    text = f"{_PHRASE * 3}\n{other * 4}"
+    assert collapse_repeated_text(text) == f"{_PHRASE}\n{other}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{_PHRASE}{_PHRASE}",  # only two copies
+        f"{_PHRASE} {_PHRASE} {_PHRASE}",  # space-separated: identical table cells
+        "Material Polyester powder coat Polyester powder coat Polyester powder coat",
+        "Ø40 or “Plug-in LNB” Ø40 or “Plug-in LNB” Ø40 or “Plug-in LNB”",
+        "Yes .................................................................. 1",
+        "Age Yrs Old Yrs Old Yrs Old Yrs Old Yrs Old Yrs Old",
+        "No No No No No No No No No No No No No No No No No No No No No No",
+        "Short textShort textShort text",  # phrase under 20 characters
+    ],
+)
+def test_text_that_is_not_an_overlay_glitch_is_kept(text: str) -> None:
+    assert collapse_repeated_text(text) == text
+
+
+def test_repeated_phrase_collapse_is_idempotent() -> None:
+    once = collapse_repeated_text(f"Title\n{_PHRASE * 5}\nBody.")
+    assert collapse_repeated_text(once) == once

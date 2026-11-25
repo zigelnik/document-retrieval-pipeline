@@ -7,7 +7,9 @@ embedded objects are not extracted).
 Table-of-contents entries are dropped from both formats (see
 :func:`src.text_normalization.remove_toc_entries`). For PDFs only front-matter
 pages are filtered (see :func:`_toc_page_limit`); DOCX paragraphs styled with
-Word's ToC styles are skipped as well.
+Word's ToC styles are skipped as well. Phrases repeated by PDF overlay
+glitches are collapsed to one copy (see
+:func:`src.text_normalization.collapse_repeated_text`).
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from src.exceptions import (
     UnsupportedFileTypeError,
 )
 from src.models import ExtractedDocument, TextSegment
-from src.text_normalization import clean_text, remove_toc_entries
+from src.text_normalization import clean_text, collapse_repeated_text, remove_toc_entries
 
 SUPPORTED_EXTENSIONS: dict[str, str] = {".pdf": "pdf", ".docx": "docx"}
 DOCX_TABLE_CELL_SEPARATOR = " | "
@@ -98,7 +100,7 @@ def _extract_pdf_segments(path: Path) -> tuple[TextSegment, ...]:
             if page_number <= toc_limit:
                 # Before cleaning, so multi-column gaps are still visible.
                 raw = remove_toc_entries(raw)
-            text = clean_text(raw)
+            text = collapse_repeated_text(clean_text(raw))
             if text:
                 segments.append(TextSegment(text=text, page_number=page_number))
     except DocumentExtractionError:
@@ -158,7 +160,7 @@ def _extract_docx_segments(path: Path) -> tuple[TextSegment, ...]:
             f"or unreadable ({type(exc).__name__})."
         ) from exc
 
-    text = clean_text(remove_toc_entries("\n\n".join(blocks)))
+    text = collapse_repeated_text(clean_text(remove_toc_entries("\n\n".join(blocks))))
     if not text:
         raise NoExtractableTextError(f"'{path.name}' contains no extractable text.")
     return (TextSegment(text=text, page_number=None),)

@@ -156,6 +156,14 @@ def test_pdf_toc_shaped_lines_after_front_matter_are_kept(tmp_path: Path) -> Non
     assert extract_document(path).segments[-1].text == "\n".join(answer_codes)
 
 
+def test_pdf_overlay_glitch_repeats_are_collapsed(tmp_path: Path) -> None:
+    phrase = "indicates a variation in question wording from your previous survey"
+    path = tmp_path / "overlay.pdf"
+    path.write_bytes(build_text_pdf([["Survey results", "", phrase * 4, "", "Body text."]]))
+
+    assert extract_document(path).text == f"Survey results\n\n{phrase}\n\nBody text."
+
+
 def test_pdf_page_mixing_toc_and_body_keeps_body(tmp_path: Path) -> None:
     path = tmp_path / "mixed.pdf"
     path.write_bytes(

@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from src.chunking import (
+    MIN_CHUNK_CHARS,
+    MIN_PAGE_FRAGMENT_CHARS,
     SPLIT_STRATEGIES,
     chunk_document,
     split_paragraphs,
@@ -528,3 +530,73 @@ def test_docx_chunks_have_no_page_number() -> None:
     chunks = chunk_document(document, "paragraph", 60)
     assert len(chunks) > 1
     assert all(c.page_number is None for c in chunks)
+
+
+# --- short fragments -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("strategy", ["sentence", "paragraph"])
+def test_oversized_unit_tail_is_balanced_instead_of_a_fragment(strategy: str) -> None:
+    # 41 five-letter words = 245 chars: plain windows of 100 would leave a ~45-char tail.
+    long_sentence = " ".join(["alpha"] * 40) + " end."
+    text = f"Intro paragraph.\n\n{long_sentence}\n\nOutro paragraph."
+    spans = split_text(text, strategy, 100)
+    assert_valid_chunks(text, spans, 100)
+    assert_word_boundaries(text, spans)
+    pieces = [text[s:e] for s, e in spans][1:-1]  # the oversized sentence's pieces
+    assert "".join(p.replace(" ", "") for p in pieces) == long_sentence.replace(" ", "")
+    assert len(pieces[-1]) >= MIN_CHUNK_CHARS // 2
+    assert abs(len(pieces[-1]) - len(pieces[-2])) <= 6  # split evenly
+
+
+def test_tail_that_is_long_enough_is_not_rebalanced() -> None:
+    long_sentence = " ".join(["alpha"] * 30) + " end."  # 184 chars: windows 95 + 88
+    spans = split_text(long_sentence, "sentence", 100)
+    assert [e - s for s, e in spans] == [95, 88]
+
+
+def _page_document(*pages: str) -> ExtractedDocument:
+    return ExtractedDocument(
+        source_path=Path("synthetic.pdf"),
+        file_type="pdf",
+        segments=tuple(TextSegment(text, n) for n, text in enumerate(pages, start=1)),
+    )
+
+
+# 998 chars: one paragraph that leaves no room in a 1000-char chunk for a
+# neighbouring paragraph, so a short page between two of these stands alone.
+_FULL_PAGE = ("lorem " * 166).strip() + " ab"
+
+
+def test_short_whole_page_fragment_is_dropped_and_indexes_stay_contiguous() -> None:
+    document = _page_document(_FULL_PAGE, "Page 1 of 2", _FULL_PAGE)
+
+    chunks = chunk_document(document, "paragraph", 1000)
+
+    assert [c.text for c in chunks] == [_FULL_PAGE, _FULL_PAGE]
+    assert [c.index for c in chunks] == [0, 1]
+    assert [c.page_number for c in chunks] == [1, 3]
+
+
+def test_whole_page_chunk_of_fifty_chars_or_more_is_kept() -> None:
+    divider = "Appendix B: Survey questionnaire and coding frames"
+    assert len(divider) == MIN_PAGE_FRAGMENT_CHARS
+    document = _page_document(_FULL_PAGE, divider, _FULL_PAGE)
+    assert divider in [c.text for c in chunk_document(document, "paragraph", 1000)]
+
+
+def test_short_fragment_that_is_only_part_of_a_page_is_kept() -> None:
+    document = _page_document(_FULL_PAGE + "\n\n7", _FULL_PAGE)
+    assert "7" in [c.text for c in chunk_document(document, "paragraph", 1000)]
+
+
+def test_only_chunk_of_a_document_is_never_dropped() -> None:
+    chunks = chunk_document(_page_document("Page 1 of 1"), "paragraph", 1000)
+    assert [c.text for c in chunks] == ["Page 1 of 1"]
+
+
+def test_segment_bounds_locate_each_page_in_the_full_text() -> None:
+    document = _page_document("First page.", "Second page.")
+    start, end = document.segment_bounds_at(document.text.index("Second"))
+    assert document.text[start:end] == "Second page."
+    assert document.segment_bounds_at(0) == (0, len("First page."))
