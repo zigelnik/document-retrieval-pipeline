@@ -88,3 +88,35 @@ settings, and the embedding model. `document_chunks` holds each chunk's text,
 `VECTOR(768)` embedding, chunk index and page number. Deleting a document
 cascades to its chunks. Search is an exact cosine-distance scan (`<=>`), which
 is enough for hundreds of documents.
+
+<details>
+<summary><b>Indexing flow</b>: what happens to one file (click to expand)</summary>
+
+```mermaid
+flowchart TD
+    A["CLI receives file"] --> B{"PDF or DOCX?"}
+    B -->|No| B1["Unsupported type"]
+    B -->|Yes| C{"File exists?"}
+    C -->|No| C1["Report missing file"]
+    C -->|Yes| D["Extract text and metadata<br/>(PDF page numbers, DOCX tables)"]
+    D --> E{"Extractable text?"}
+    E -->|No| E1["Report no text<br/>(OCR is not supported)"]
+    E -->|Yes| F["Normalize text, calculate hashes,<br/>create chunks"]
+    F --> G{"Duplicate detected?<br/>same path · file hash · text hash"}
+    G -->|Yes| H["Ask user for decision<br/>or apply --on-duplicate"]
+    H -->|Skip or Cancel| H1["Exit without changes"]
+    H -->|Replace| V
+    G -->|No| V["Validate chunks<br/>(≤ 2,048 tokens, never truncated)"]
+    V --> I["Generate Gemini embeddings<br/>RETRIEVAL_DOCUMENT"]
+    I --> J{"All embeddings successful?<br/>768 finite values each"}
+    J -->|No| J1["Abort: no partial insertion"]
+    J -->|Yes| K["Database transaction:<br/>insert or replace document and all chunks"]
+    K --> L["Commit"] --> M["Show indexing summary"]
+```
+
+Everything before the embedding step is local and read-only, so `skip`,
+`cancel`, and every extraction error cost no API quota. A failed replace leaves
+the previous version of the document intact. In folder mode each file runs
+through this flow in its own transaction, so one failure doesn't stop the batch.
+
+</details>
