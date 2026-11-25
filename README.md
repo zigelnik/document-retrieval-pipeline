@@ -206,6 +206,53 @@ Sizes are in **characters** (default 1000; overlap default 200, only for
 rather than silently adjusted. Each source file has **one active
 representation**: re-indexing it with other settings replaces the old chunks.
 
+<details>
+<summary><b>Choosing a strategy</b>: trade-offs and measured results (click to expand)</summary>
+
+The strategy decides where chunk boundaries fall. That trades coherent units
+against precise matches and cost. Every chunk is one Gemini request, so the
+chunk count is also the quota cost and the indexing time (about 0.57 s per
+chunk on the free tier).
+
+| | `paragraph` | `sentence` | `overlap` |
+|---|---|---|---|
+| **Strength** | Each chunk is a coherent idea, and headings stay with their text. Fewest chunks, so cheapest. | Small, focused chunks; a query lands on the exact rule or definition. | Doesn't depend on document structure. Context that crosses a boundary appears in both neighbouring chunks. |
+| **Weakness** | Large paragraphs mix topics, which blurs the embedding. Relies on the PDF marking paragraphs with vertical gaps; if it doesn't, it behaves like `sentence`. | More chunks, so more cost. The splitter is rule-based and English-oriented. One idea can spread over several chunks. | Chunks start and end mid-sentence. Neighbouring results repeat text. Overlap adds chunks: 1000/200 costs about 25% more than 1000/0. |
+| **Chunk sizes** | Uneven | Fairly even | Most even |
+
+**Measured on a real document** (the 79-page *Python Reference Manual 2.1.1*, same three queries per setup):
+
+| Setup | Chunks (= requests) | Indexing time | Result |
+|---|---|---|---|
+| `paragraph` / 1000 | 235 | 135 s | Right section first for 2 of 3 queries; least precise |
+| `sentence` / 600 | 390 | 217 s | Right section first for 2 of 3; most precise hits |
+| `overlap` / 1000 / 200 | 241 | 135 s | Right section first for 2 of 3; best top-3 coverage, but overlapping neighbours filled 2 of the 3 slots |
+
+The third query had no real answer in the manual, so every setup missed it.
+For this dense reference text, `sentence` / 600 and `overlap` / 1000 beat
+`paragraph` / 1000. On the [demo corpus](#demo-four-documents-nine-questions),
+where each section is one paragraph, `paragraph` / 200 ranked all 9 queries
+correctly.
+
+**Chunk size matters as much as strategy.** Smaller chunks give sharper
+matches but split answers across chunks and cost more. Larger chunks carry
+more context but mix topics. The hard ceiling is Gemini's 2,048-token limit
+per chunk; longer chunks are rejected, never truncated.
+
+| Your documents | Suggested setup |
+|---|---|
+| Structured: policies, guides, DOCX with headings | `paragraph`, 800–1500 |
+| Dense reference: definitions, FAQs, specifications | `sentence`, 400–600 |
+| Messy or unstructured: poorly extracted PDFs, transcripts | `overlap`, 1000 with overlap 150–200 |
+
+Compare chunk counts locally before spending quota (no API calls, no database):
+
+```bash
+python tests/tal/preview_chunks.py your.pdf --sizes 400 600 1000
+```
+
+</details>
+
 **Duplicates.** A file is a duplicate if its path, its bytes (SHA-256), or its
 normalized extracted text (SHA-256) match a stored document. `--on-duplicate`
 decides what happens:
