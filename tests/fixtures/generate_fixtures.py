@@ -17,6 +17,88 @@ from docx import Document
 from pypdf import PdfWriter
 
 FIXTURES_DIR = Path(__file__).resolve().parent
+SEARCH_CORPUS_DIR = FIXTURES_DIR / "search_corpus"
+
+# Known-answer search corpus (Milestone 4): four short synthetic policy
+# documents with distinct topics, plus deliberate near-confusers (two
+# different "allowance"/"receipts" sections). Each section (heading plus
+# paragraph) becomes exactly one chunk with ``--strategy paragraph
+# --chunk-size 200``, 12 chunks in total. The expected answers live in
+# tests/test_search_live.py.
+SEARCH_CORPUS_PDF_NAME = "it_security_policy.pdf"
+SEARCH_CORPUS_PDF_PAGES: list[list[str]] = [
+    [
+        "Password Policy",
+        "",
+        "Passwords must be at least 14 characters long and are changed every",
+        "180 days. Reusing any of the last ten passwords is not allowed.",
+        "",
+        "Account Lockout",
+        "",
+        "After five failed sign-in attempts the account is locked for 15 minutes.",
+        "The service desk can unlock it sooner after verifying your identity.",
+        "",
+        "Multi-factor Authentication",
+        "",
+        "All remote sign-ins require a one-time code from the authenticator app.",
+        "Report a lost phone so the old device can be removed from your account.",
+    ],
+]
+
+SEARCH_CORPUS_DOCX: dict[str, list[tuple[str, str]]] = {
+    "remote_work_guide.docx": [
+        (
+            "Working from Home",
+            "Employees may work remotely up to three days per week with manager "
+            "approval. Core collaboration hours are 10:00 to 15:00.",
+        ),
+        (
+            "Home Office Equipment",
+            "A one-time allowance of 400 euros covers a monitor, keyboard, and chair. "
+            "Submit the receipts within 60 days of purchase.",
+        ),
+        (
+            "Connecting Securely",
+            "Always start the VPN client before opening internal systems. If the VPN "
+            "tunnel drops repeatedly, switch from Wi-Fi to a wired connection and "
+            "reinstall the client.",
+        ),
+    ],
+    "travel_expense_policy.docx": [
+        (
+            "Booking Travel",
+            "Book flights and hotels through the travel portal at least 14 days in "
+            "advance. Economy class is required for flights under six hours.",
+        ),
+        (
+            "Meal Allowance",
+            "A daily meal allowance of 45 euros applies on travel days. Alcohol is "
+            "never reimbursed.",
+        ),
+        (
+            "Claiming Expenses",
+            "Upload itemized receipts to the expense system within 30 days of "
+            "returning from a trip. Approved claims are paid with the next monthly salary.",
+        ),
+    ],
+    "office_facilities.docx": [
+        (
+            "Building Access",
+            "Employee badges open the main entrance from 06:00 to 22:00. Visitors must "
+            "be registered at reception and accompanied at all times.",
+        ),
+        (
+            "Parking",
+            "Parking spaces are assigned by lottery each quarter. Electric vehicle "
+            "chargers are on level -1 and limited to four hours per car.",
+        ),
+        (
+            "Meeting Rooms",
+            "Rooms are booked in the calendar app. Release a booking you no longer "
+            "need so colleagues can use the room.",
+        ),
+    ],
+}
 
 SAMPLE_PDF_PAGES: list[list[str]] = [
     [
@@ -135,11 +217,24 @@ def write_table_docx(path: Path) -> None:
     doc.save(str(path))
 
 
+def write_search_corpus(directory: Path = SEARCH_CORPUS_DIR) -> None:
+    """Write the known-answer search corpus (one PDF and three DOCX files)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / SEARCH_CORPUS_PDF_NAME).write_bytes(build_text_pdf(SEARCH_CORPUS_PDF_PAGES))
+    for name, sections in SEARCH_CORPUS_DOCX.items():
+        doc = Document()
+        for heading, text in sections:
+            doc.add_heading(heading, level=2)
+            doc.add_paragraph(text)
+        doc.save(str(directory / name))
+
+
 def main() -> None:
     write_sample_pdf(FIXTURES_DIR / "sample.pdf")
     write_empty_pdf(FIXTURES_DIR / "empty.pdf")
     write_sample_docx(FIXTURES_DIR / "sample.docx")
     write_table_docx(FIXTURES_DIR / "table_sample.docx")
+    write_search_corpus()
     print(f"Fixtures written to {FIXTURES_DIR}")
 
 

@@ -17,7 +17,7 @@ from rich.console import Console
 
 import index_documents
 from src.duplicate_detector import DuplicateCandidate, MatchReason
-from src.exceptions import ConfigurationError, EmbeddingError
+from src.exceptions import ConfigurationError, EmbeddingError, EmbeddingQuotaExceededError
 from src.indexing_service import ChunkSettings, DuplicateAction
 from tests.fakes import FakeEmbedder, FakeStore, make_stored
 
@@ -97,7 +97,11 @@ def fake_runtime(monkeypatch: pytest.MonkeyPatch):
         runtime["connect_kwargs"] = kwargs
         return contextlib.nullcontext(object())
 
-    monkeypatch.setattr(index_documents, "GeminiEmbedder", lambda: runtime["embedder"])
+    def fake_embedder(**kwargs):
+        runtime["embedder_kwargs"] = kwargs
+        return runtime["embedder"]
+
+    monkeypatch.setattr(index_documents, "GeminiEmbedder", fake_embedder)
     monkeypatch.setattr(index_documents, "connect", fake_connect)
     monkeypatch.setattr(index_documents, "PostgresDocumentRepository", lambda conn: runtime["store"])
     monkeypatch.setattr(index_documents, "stdin_is_interactive", lambda: False)
@@ -124,10 +128,40 @@ def test_main_indexes_file_and_prints_summary(fake_runtime, capsys) -> None:
     assert "Users who forget their password" not in out
 
 
+def test_main_reports_rate_limit_waits_as_progress(fake_runtime, capsys) -> None:
+    assert index_documents.main(["--file", str(SAMPLE_PDF), "--strategy", "paragraph"]) == 0
+    capsys.readouterr()
+
+    fake_runtime["embedder_kwargs"]["notify"](
+        "Gemini per-minute rate limit (100 requests per minute) reached; "
+        "waiting 18 s before retrying (wait 1 of 5)"
+    )
+
+    assert "waiting 18 s before retrying (wait 1 of 5)..." in capsys.readouterr().out
+
+
+def test_main_reports_quota_exhaustion_without_traceback(fake_runtime, capsys) -> None:
+    fake_runtime["embedder"] = FakeEmbedder(
+        error=EmbeddingQuotaExceededError(
+            "Could not generate embeddings: Gemini API error (429 RESOURCE_EXHAUSTED): "
+            "the daily quota (1,000 requests per day) is used up.",
+            retry_after_seconds=70232.0,
+        )
+    )
+
+    code = index_documents.main(["--file", str(SAMPLE_PDF), "--strategy", "paragraph"])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "daily quota (1,000 requests per day) is used up" in err
+    assert "Traceback" not in err
+    assert fake_runtime["store"].writes == 0
+
+
 def test_main_reports_configuration_error_without_traceback(
     fake_runtime, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    def missing_key():
+    def missing_key(**kwargs):
         raise ConfigurationError("GEMINI_API_KEY is not set.")
 
     monkeypatch.setattr(index_documents, "GeminiEmbedder", missing_key)

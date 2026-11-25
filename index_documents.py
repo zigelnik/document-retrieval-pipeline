@@ -309,8 +309,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     errors = Console(stderr=True, highlight=False, soft_wrap=True)
     interactive = stdin_is_interactive()
 
+    def progress(message: str) -> None:
+        console.print(f"[dim]{escape(message)}...[/dim]")
+
     try:
-        embedder = GeminiEmbedder()
+        embedder = GeminiEmbedder(notify=progress)
         with connect(autocommit=True) as conn:
             service = IndexingService(PostgresDocumentRepository(conn), embedder)
             result = service.index_file(
@@ -319,7 +322,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 on_duplicate=DuplicatePolicy(args.on_duplicate),
                 replace_id=args.replace_id,
                 resolver=prompt_resolver(console) if interactive else None,
-                progress=lambda message: console.print(f"[dim]{escape(message)}...[/dim]"),
+                progress=progress,
             )
     except DocumentPipelineError as exc:
         errors.print(f"[red]Error:[/red] {escape(str(exc))}")

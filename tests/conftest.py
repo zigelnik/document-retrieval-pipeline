@@ -48,6 +48,33 @@ def db_conn(postgres_url: str, tmp_path: Path) -> Iterator[psycopg.Connection]:
 
 
 @pytest.fixture
+def isolated_db_conn(postgres_url: str) -> Iterator[psycopg.Connection]:
+    """An autocommit connection that sees only empty, private copies of the tables.
+
+    Search runs over *all* chunks, so search tests cannot share the development
+    database's data. This fixture creates session-local temporary tables named
+    ``documents`` and ``document_chunks`` with the same columns, constraints,
+    and indexes (plus the cascading foreign key). PostgreSQL resolves
+    unqualified table names in ``pg_temp`` first, so the application's SQL
+    reads and writes only these copies on this connection. They are dropped
+    when the connection closes; the real tables are never touched.
+
+    ``CREATE ... LIKE`` briefly takes the weakest lock on the real tables; the
+    lock timeout makes a test fail fast, rather than hang, if another session
+    holds a conflicting lock.
+    """
+    with connect(postgres_url, autocommit=True) as conn:
+        conn.execute("SET lock_timeout = '10s'")
+        conn.execute("CREATE TEMP TABLE documents (LIKE documents INCLUDING ALL)")
+        conn.execute("CREATE TEMP TABLE document_chunks (LIKE document_chunks INCLUDING ALL)")
+        conn.execute(
+            "ALTER TABLE pg_temp.document_chunks ADD FOREIGN KEY (document_id) "
+            "REFERENCES pg_temp.documents (id) ON DELETE CASCADE"
+        )
+        yield conn
+
+
+@pytest.fixture
 def make_docx(tmp_path: Path) -> Callable[..., Path]:
     """Return a factory that writes a DOCX with the given paragraphs into ``tmp_path``."""
 
