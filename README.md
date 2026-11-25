@@ -497,3 +497,15 @@ search with reranking, and embedding progress for large files.
 
 The full list, with impact and status for each item, is in
 [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
+
+---
+
+## Project layout
+
+```text
+index_documents.py · search.py · manage_documents.py   CLI entry points
+src/            services and pipeline modules (see Architecture)
+db/init.sql     schema: documents, document_chunks, pgvector extension
+tests/          unit + integration tests, synthetic fixtures and demo corpus
+docs/           PROJECT_SPEC.md · ROADMAP.md · CLI_REFERENCE.md · KNOWN_ISSUES.md
+```
