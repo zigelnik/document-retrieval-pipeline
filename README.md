@@ -503,9 +503,47 @@ The full list, with impact and status for each item, is in
 ## Project layout
 
 ```text
-index_documents.py · search.py · manage_documents.py   CLI entry points
-src/            services and pipeline modules (see Architecture)
-db/init.sql     schema: documents, document_chunks, pgvector extension
-tests/          unit + integration tests, synthetic fixtures and demo corpus
-docs/           PROJECT_SPEC.md · ROADMAP.md · CLI_REFERENCE.md · KNOWN_ISSUES.md
+document-retrieval-pipeline/
+├── index_documents.py           CLI: index a file or a folder
+├── search.py                    CLI: semantic search
+├── manage_documents.py          CLI: list and delete documents
+│
+├── src/
+│   ├── indexing_service.py      one file: extract → chunk → dedupe → embed → store
+│   ├── folder_indexing.py       folder discovery, one transaction per file
+│   ├── search_service.py        query validation, embedding, ranked search
+│   ├── document_manager.py      list and delete documents
+│   │
+│   ├── extractors.py            PDF (pypdf) and DOCX (python-docx) text extraction
+│   ├── text_normalization.py    conservative Unicode and whitespace cleaning
+│   ├── chunking.py              overlap · sentence · paragraph strategies
+│   ├── duplicate_detector.py    path, file-hash and content-hash matching
+│   ├── embeddings.py            Gemini adapter: batching, token checks, rate limits
+│   ├── database.py              PostgreSQL + pgvector repository
+│   │
+│   ├── config.py                .env loading and validation, model constants
+│   ├── exceptions.py            typed application errors
+│   ├── models.py                shared data models
+│   └── terminal.py              shared Rich console helpers (presentation only)
+│
+├── db/init.sql                  schema: documents, document_chunks, pgvector
+├── docker-compose.yml           PostgreSQL 16 + pgvector (database only)
+├── requirements.txt
+├── .env.example                 configuration template (copy to .env)
+│
+├── tests/
+│   ├── test_*.py                unit and integration tests
+│   ├── fakes.py                 fake embedder and store (no network, no DB)
+│   ├── fixtures/                synthetic PDF/DOCX files
+│   │   └── search_corpus/       the four demo documents
+│   └── tal/preview_chunks.py    preview chunk counts locally, no API calls
+│
+└── docs/                        specification, roadmap, CLI reference, known issues
 ```
+
+| Document | What's in it |
+|---|---|
+| [PROJECT_SPEC.md](docs/PROJECT_SPEC.md) | Agreed requirements, schema, and design decisions |
+| [ROADMAP.md](docs/ROADMAP.md) | Milestones, acceptance criteria, and verification notes |
+| [CLI_REFERENCE.md](docs/CLI_REFERENCE.md) | Every option, exit code, and error message |
+| [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | Limitations and design trade-offs, with status |
