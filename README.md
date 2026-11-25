@@ -178,3 +178,68 @@ missing variable, not its value.
 
 Stopping the database: `docker compose down` keeps your data in the
 `postgres_data` volume. `docker compose down -v` **deletes all indexed data**.
+
+---
+
+## Usage
+
+### Index
+
+```bash
+python index_documents.py --file report.pdf --strategy paragraph
+python index_documents.py --file notes.docx --strategy sentence --chunk-size 600
+python index_documents.py --file report.pdf --strategy overlap --chunk-size 1000 --overlap 200
+
+python index_documents.py --folder ./docs --strategy paragraph             # top-level PDF/DOCX files
+python index_documents.py --folder ./docs --recursive --strategy sentence  # include subfolders
+python index_documents.py --folder ./docs --interactive                    # pick files, strategy and sizes at prompts
+```
+
+| Strategy | How text is split | Best for |
+|---|---|---|
+| `paragraph` | Packs whole paragraphs up to `--chunk-size`; oversized paragraphs split at sentences | Structured documents with clear sections |
+| `sentence` | Packs whole sentences up to `--chunk-size` (abbreviation- and decimal-aware) | Dense text of short definitions or rules |
+| `overlap` | Fixed windows of `--chunk-size` characters that share `--overlap` characters, cut at word boundaries | Unstructured text; context that spans boundaries |
+
+Sizes are in **characters** (default 1000; overlap default 200, only for
+`overlap`, and smaller than the chunk size). Invalid combinations are rejected
+rather than silently adjusted. Each source file has **one active
+representation**: re-indexing it with other settings replaces the old chunks.
+
+**Duplicates.** A file is a duplicate if its path, its bytes (SHA-256), or its
+normalized extracted text (SHA-256) match a stored document. `--on-duplicate`
+decides what happens:
+
+| Value | Effect |
+|---|---|
+| `ask` (default) | Shows the matching documents and prompts `skip / replace / cancel`. Without a terminal it exits with instructions and never hangs. |
+| `skip` | Leaves the database unchanged (exit 0). |
+| `replace` | Re-embeds and replaces the stored document's chunks in one transaction; the document ID is kept. Use `--replace-id UUID` if several documents match. |
+| `cancel` | Exits without changes (exit 1). |
+
+Nothing is ever replaced on a similarity score alone. Near-duplicate detection
+is out of scope.
+
+### Search
+
+```bash
+python search.py --query "How do I reset a password?"
+python search.py --query "VPN keeps disconnecting" --top-k 10
+python search.py --query "meal allowance" --filename travel_expense_policy.docx
+```
+
+Each result shows the **cosine similarity** (`1 − cosine distance`, higher is
+closer), filename, PDF page, document and chunk IDs, strategy, and the chunk
+text. There is no relevance threshold: you always get the *k* nearest chunks,
+so compare scores within one query rather than across queries.
+
+### Manage
+
+```bash
+python manage_documents.py --list                 # ID, filename, path, strategy, chunk count, timestamps
+python manage_documents.py --delete <UUID>        # shows the document, asks for confirmation
+python manage_documents.py --delete <UUID> --yes  # no prompt, for scripts
+```
+
+Every option, exit code and error message is documented in
+[docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md).
