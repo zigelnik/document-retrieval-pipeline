@@ -120,3 +120,28 @@ the previous version of the document intact. In folder mode each file runs
 through this flow in its own transaction, so one failure doesn't stop the batch.
 
 </details>
+
+<details>
+<summary><b>Search flow</b>: how a query becomes ranked results (click to expand)</summary>
+
+```mermaid
+flowchart TD
+    A["CLI receives query"] --> B{"Valid query?<br/>non-empty text"}
+    B -->|No| B1["Report validation error"]
+    B -->|Yes| C{"Valid top-k?<br/>1 to 100, default 5"}
+    C -->|No| B1
+    C -->|Yes| D{"Any indexed chunks?<br/>(matching --filename)"}
+    D -->|No| D1["Helpful message;<br/>query is not sent to Gemini"]
+    D -->|Yes| E["Gemini query embedding<br/>RETRIEVAL_QUERY · same model and dimensions"]
+    E --> F["PostgreSQL vector similarity search"]
+    F --> G["Filter optional document criteria<br/>(--filename)"]
+    G --> H["Order by cosine distance"]
+    H --> I["Return top-k chunks"]
+    I --> J["Display filename, page, text and score"]
+```
+
+Steps F–I are one parameterized SQL query: an optional case-insensitive
+filename condition, then `ORDER BY embedding <=> query_vector, id LIMIT top_k`.
+The score shown is `1 − (embedding <=> query_vector)`.
+
+</details>
