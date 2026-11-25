@@ -1,17 +1,37 @@
-"""Folder indexing: discover PDF/DOCX files in a folder.
+"""Folder indexing: discover PDF/DOCX files and index each one independently.
 
-Discovery is local and read-only: it lists the files that folder indexing
-will process and counts the unsupported files it ignores.
+Every file goes through :meth:`IndexingService.index_file`, the same pipeline
+and duplicate handling as single-file indexing, with one shared set of chunk
+settings. Each file is indexed in its own database transaction, so a failure
+leaves earlier files stored and does not stop the remaining files
+(docs/PROJECT_SPEC.md section 9).
+
+A duplicate decision of ``cancel`` (from ``--on-duplicate cancel`` or the
+interactive prompt) stops the batch: the files after it are not processed.
+``skip`` skips only the current file.
 """
 
 from __future__ import annotations
 
 import os
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
-from src.exceptions import SourceFileNotFoundError
+from src.chunking import validate_chunk_settings
+from src.exceptions import DocumentPipelineError, SourceFileNotFoundError
 from src.extractors import SUPPORTED_EXTENSIONS
+from src.indexing_service import (
+    ChunkSettings,
+    DuplicatePolicy,
+    DuplicateResolver,
+    IndexingResult,
+    IndexingService,
+    IndexingStatus,
+    ProgressCallback,
+)
 
 
 @dataclass(frozen=True)
@@ -96,3 +116,174 @@ def discover_documents(folder: str | Path, *, recursive: bool = False) -> Folder
         ignored=tuple(sorted(ignored, key=order)),
         unreadable_folders=tuple(sorted(unreadable, key=order)),
     )
+
+
+class FileStatus(str, Enum):
+    """Outcome of one file in a batch."""
+
+    SUCCEEDED = "succeeded"  # Indexed as a new document, or replaced one.
+    SKIPPED = "skipped"
+    FAILED = "failed"
+    CANCELLED = "cancelled"  # The duplicate decision was cancel; the batch stopped.
+
+
+@dataclass(frozen=True)
+class FileOutcome:
+    """What happened to one file. ``result`` is ``None`` when the file failed."""
+
+    path: Path
+    status: FileStatus
+    elapsed_seconds: float
+    result: IndexingResult | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class BatchSummary:
+    """Totals and per-file outcomes of a folder indexing run.
+
+    ``not_processed`` lists files never started because the batch was
+    cancelled or interrupted. ``interrupted_path`` is the file in progress
+    when Ctrl+C was pressed (its unfinished transaction was rolled back).
+    """
+
+    outcomes: tuple[FileOutcome, ...]
+    not_processed: tuple[Path, ...]
+    ignored_count: int
+    elapsed_seconds: float
+    interrupted_path: Path | None = None
+
+    def count(self, status: FileStatus) -> int:
+        """Number of files with ``status``."""
+        return sum(1 for outcome in self.outcomes if outcome.status is status)
+
+    @property
+    def succeeded(self) -> int:
+        return self.count(FileStatus.SUCCEEDED)
+
+    @property
+    def skipped(self) -> int:
+        return self.count(FileStatus.SKIPPED)
+
+    @property
+    def failed(self) -> int:
+        return self.count(FileStatus.FAILED)
+
+    @property
+    def cancelled(self) -> bool:
+        """True when a duplicate decision of ``cancel`` stopped the batch."""
+        return self.count(FileStatus.CANCELLED) > 0
+
+    @property
+    def interrupted(self) -> bool:
+        """True when the batch was stopped with Ctrl+C."""
+        return self.interrupted_path is not None
+
+
+FileStartCallback = Callable[[int, int, Path], None]
+"""Called before each file with its 1-based position, the total, and its path."""
+
+FileDoneCallback = Callable[[FileOutcome], None]
+
+
+class FolderIndexer:
+    """Index a list of files one at a time with :class:`IndexingService`."""
+
+    def __init__(
+        self, service: IndexingService, *, clock: Callable[[], float] = time.perf_counter
+    ) -> None:
+        self._service = service
+        self._clock = clock
+
+    def run(
+        self,
+        files: Sequence[Path],
+        settings: ChunkSettings,
+        *,
+        on_duplicate: DuplicatePolicy = DuplicatePolicy.ASK,
+        resolver: DuplicateResolver | None = None,
+        progress: ProgressCallback | None = None,
+        on_file_start: FileStartCallback | None = None,
+        on_file_done: FileDoneCallback | None = None,
+        ignored_count: int = 0,
+    ) -> BatchSummary:
+        """Index each file independently with the same settings and duplicate policy.
+
+        An expected error (any :class:`DocumentPipelineError`) fails only the
+        file it occurred in; processing continues with the next file. A
+        ``cancel`` decision stops the batch. Ctrl+C stops the batch and still
+        returns the summary of the files finished so far.
+
+        Args:
+            files: The files to index, in order.
+            settings: Chunk settings shared by every file.
+            on_duplicate: Duplicate policy applied to every file.
+            resolver: Interactive duplicate prompt; ``None`` without a terminal,
+                in which case a duplicate under ``ask`` fails that file.
+            progress: Stage descriptions from the indexing service.
+            on_file_start: Called before each file.
+            on_file_done: Called with each file's outcome.
+            ignored_count: Unsupported files skipped during discovery, for the summary.
+
+        Raises:
+            ChunkingValidationError: If ``settings`` are invalid (before any file).
+        """
+        validate_chunk_settings(settings.strategy, settings.chunk_size, settings.overlap)
+        policy = DuplicatePolicy(on_duplicate)
+        started = self._clock()
+        outcomes: list[FileOutcome] = []
+        interrupted_path: Path | None = None
+        total = len(files)
+        position = 0
+
+        while position < total:
+            path = files[position]
+            if on_file_start is not None:
+                on_file_start(position + 1, total, path)
+            file_started = self._clock()
+            try:
+                outcome = self._index_one(path, settings, policy, resolver, progress, file_started)
+            except KeyboardInterrupt:
+                interrupted_path = path
+                break
+            outcomes.append(outcome)
+            position += 1
+            if on_file_done is not None:
+                on_file_done(outcome)
+            if outcome.status is FileStatus.CANCELLED:
+                break
+
+        return BatchSummary(
+            outcomes=tuple(outcomes),
+            not_processed=tuple(files[position + (interrupted_path is not None):]),
+            ignored_count=ignored_count,
+            elapsed_seconds=self._clock() - started,
+            interrupted_path=interrupted_path,
+        )
+
+    def _index_one(
+        self,
+        path: Path,
+        settings: ChunkSettings,
+        policy: DuplicatePolicy,
+        resolver: DuplicateResolver | None,
+        progress: ProgressCallback | None,
+        started: float,
+    ) -> FileOutcome:
+        try:
+            result = self._service.index_file(
+                path, settings, on_duplicate=policy, resolver=resolver, progress=progress
+            )
+        except DocumentPipelineError as exc:
+            return FileOutcome(
+                path, FileStatus.FAILED, self._clock() - started, error=str(exc)
+            )
+        return FileOutcome(path, _file_status(result), self._clock() - started, result=result)
+
+
+def _file_status(result: IndexingResult) -> FileStatus:
+    if result.status in (IndexingStatus.INDEXED, IndexingStatus.REPLACED):
+        return FileStatus.SUCCEEDED
+    if result.status is IndexingStatus.SKIPPED:
+        return FileStatus.SKIPPED
+    return FileStatus.CANCELLED
