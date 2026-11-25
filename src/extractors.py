@@ -3,11 +3,18 @@
 Only text-based PDFs are supported; OCR is out of scope. DOCX extraction reads
 body paragraphs and tables in document order (headers, footers, images, and
 embedded objects are not extracted).
+
+Table-of-contents entries are dropped from both formats (see
+:func:`src.text_normalization.remove_toc_entries`). For PDFs only front-matter
+pages are filtered (see :func:`_toc_page_limit`); DOCX paragraphs styled with
+Word's ToC styles are skipped as well.
 """
 
 from __future__ import annotations
 
 import logging
+import math
+import re
 from pathlib import Path
 
 from docx import Document
@@ -22,10 +29,14 @@ from src.exceptions import (
     UnsupportedFileTypeError,
 )
 from src.models import ExtractedDocument, TextSegment
-from src.text_normalization import clean_text
+from src.text_normalization import clean_text, remove_toc_entries
 
 SUPPORTED_EXTENSIONS: dict[str, str] = {".pdf": "pdf", ".docx": "docx"}
 DOCX_TABLE_CELL_SEPARATOR = " | "
+# Word's built-in ToC paragraph styles: "TOC 1" ... "TOC 9" and "TOC Heading".
+_DOCX_TOC_STYLE = re.compile(r"toc (?:[1-9]|heading)", re.IGNORECASE)
+# PDF pages up to max(this, a third of the document) are checked for a ToC.
+TOC_FRONT_MATTER_MIN_PAGES = 15
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +92,13 @@ def _extract_pdf_segments(path: Path) -> tuple[TextSegment, ...]:
                 f"'{path.name}' is password-protected and cannot be read."
             )
         segments = []
+        toc_limit = _toc_page_limit(len(reader.pages))
         for page_number, page in enumerate(reader.pages, start=1):
-            text = clean_text(_extract_pdf_page_text(page))
+            raw = _extract_pdf_page_text(page)
+            if page_number <= toc_limit:
+                # Before cleaning, so multi-column gaps are still visible.
+                raw = remove_toc_entries(raw)
+            text = clean_text(raw)
             if text:
                 segments.append(TextSegment(text=text, page_number=page_number))
     except DocumentExtractionError:
@@ -99,6 +115,16 @@ def _extract_pdf_segments(path: Path) -> tuple[TextSegment, ...]:
             "image-only PDF; OCR is not supported."
         )
     return tuple(segments)
+
+
+def _toc_page_limit(page_count: int) -> int:
+    """Return the last 1-based PDF page that may hold a table of contents.
+
+    A ToC sits in the front matter. Later pages (appendices, questionnaires
+    with dotted answer codes, price lists) are never filtered, so a ToC
+    printed at the back of a document is kept rather than risking content.
+    """
+    return max(TOC_FRONT_MATTER_MIN_PAGES, math.ceil(page_count / 3))
 
 
 def _extract_pdf_page_text(page) -> str:
@@ -121,17 +147,34 @@ def _extract_pdf_page_text(page) -> str:
 def _extract_docx_segments(path: Path) -> tuple[TextSegment, ...]:
     try:
         document = Document(str(path))
-        blocks = [_docx_block_text(item) for item in document.iter_inner_content()]
+        blocks = [
+            _docx_block_text(item)
+            for item in document.iter_inner_content()
+            if not _is_toc_paragraph(item)
+        ]
     except Exception as exc:  # python-docx/zipfile/lxml errors on corrupt input
         raise DocumentExtractionError(
             f"Could not read DOCX '{path.name}': the file appears to be corrupt "
             f"or unreadable ({type(exc).__name__})."
         ) from exc
 
-    text = clean_text("\n\n".join(blocks))
+    text = clean_text(remove_toc_entries("\n\n".join(blocks)))
     if not text:
         raise NoExtractableTextError(f"'{path.name}' contains no extractable text.")
     return (TextSegment(text=text, page_number=None),)
+
+
+def _is_toc_paragraph(item: Paragraph | Table) -> bool:
+    """True for a body paragraph styled with one of Word's ToC styles.
+
+    Word usually wraps a generated ToC in a content control, which
+    ``iter_inner_content()`` does not read; this catches unwrapped ones.
+    """
+    if not isinstance(item, Paragraph):
+        return False
+    style = item.style
+    name = style.name if style is not None else None
+    return bool(name) and _DOCX_TOC_STYLE.fullmatch(name.strip()) is not None
 
 
 def _docx_block_text(item: Paragraph | Table) -> str:

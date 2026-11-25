@@ -208,6 +208,11 @@ All chunk sizes and overlap values are in characters. Chunks must be non-empty, 
 - Collapse repeated horizontal whitespace while preserving paragraph boundaries.
 - Strip empty leading/trailing whitespace.
 - Do not aggressively remove headers, footers, numbers, or punctuation with heuristics that may delete meaningful content.
+- One narrow exception: drop table-of-contents entry lines (title, dot leader of 4+ dots, page number), because ToC chunks pack many section titles into little text and outrank the body text in semantic search. The filter is deliberately conservative:
+  - It judges a whole block (one PDF page, or the whole DOCX body). It removes lines only when the block has at least 3 candidate lines whose arabic page numbers never decrease and are not exactly `1, 2, 3, ...`. This keeps questionnaire answer codes and numbered lists.
+  - PDF: only front-matter pages (the first `max(15, ceil(pages / 3))`) are filtered. It runs on the raw layout text, so a line holding body text beside a ToC column (a wide gap after 20+ characters) is kept.
+  - DOCX: paragraphs with Word's built-in ToC styles (`TOC 1`-`TOC 9`, `TOC Heading`) are skipped as well.
+  - A `Contents` / `Table of Contents` heading is removed only together with its entries.
 - Treat a corrupted/unreadable file as an extraction error, not as an empty document.
 
 ## 7. Embedding configuration and data flow

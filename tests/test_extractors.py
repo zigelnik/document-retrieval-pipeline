@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from pypdf import PdfReader, PdfWriter
 
 from src import extractors
@@ -17,6 +18,7 @@ from src.exceptions import (
     UnsupportedFileTypeError,
 )
 from src.extractors import extract_document, validate_source_file
+from tests.fixtures.generate_fixtures import build_text_pdf
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -102,6 +104,78 @@ def test_pdf_blank_pages_are_skipped_but_page_numbers_kept(tmp_path: Path) -> No
         writer.write(fh)
 
     assert [s.page_number for s in extract_document(path).segments] == [2, 3]
+
+
+def test_pdf_toc_only_page_is_dropped_and_page_numbers_kept(tmp_path: Path) -> None:
+    path = tmp_path / "with_toc.pdf"
+    path.write_bytes(
+        build_text_pdf(
+            [
+                ["Project Proposal"],
+                [
+                    "Table of Contents",
+                    "",
+                    "1. Introduction .................... 3",
+                    "2. Background & Objectives ......... 7",
+                    "3. Methodology ..................... 8",
+                ],
+                ["Methodology", "", "We survey forty sites over two seasons."],
+            ]
+        )
+    )
+
+    document = extract_document(path)
+
+    assert [s.page_number for s in document.segments] == [1, 3]
+    assert "...." not in document.text
+    assert "Table of Contents" not in document.text
+    assert document.segments[1].text.startswith("Methodology")
+
+
+@pytest.mark.parametrize(
+    ("page_count", "limit"), [(1, 15), (15, 15), (45, 15), (46, 16), (165, 55)]
+)
+def test_toc_page_limit_covers_front_matter(page_count: int, limit: int) -> None:
+    assert extractors._toc_page_limit(page_count) == limit
+
+
+def test_pdf_toc_shaped_lines_after_front_matter_are_kept(tmp_path: Path) -> None:
+    # A questionnaire appendix on the last of 20 pages: same line shape as a
+    # ToC (dot leader + increasing codes) but outside the front matter.
+    answer_codes = [
+        "Q6. Most important source of help?",
+        "A bank .......... 1",
+        "A consultant .......... 2",
+        "The Chamber of Commerce .......... 5",
+        "HM Revenue & Customs .......... 9",
+    ]
+    pages = [[f"Body page {n}."] for n in range(1, 20)] + [answer_codes]
+    path = tmp_path / "appendix.pdf"
+    path.write_bytes(build_text_pdf(pages))
+
+    assert extract_document(path).segments[-1].text == "\n".join(answer_codes)
+
+
+def test_pdf_page_mixing_toc_and_body_keeps_body(tmp_path: Path) -> None:
+    path = tmp_path / "mixed.pdf"
+    path.write_bytes(
+        build_text_pdf(
+            [
+                [
+                    "Contents",
+                    "1. Scope ........ 1",
+                    "2. Budget ....... 2",
+                    "3. Timeline ..... 4",
+                    "",
+                    "Scope",
+                    "",
+                    "The project covers the northern region.",
+                ]
+            ]
+        )
+    )
+
+    assert extract_document(path).text == "Scope\n\nThe project covers the northern region."
 
 
 @pytest.mark.parametrize(
@@ -195,6 +269,27 @@ def test_docx_nested_table_text_is_included(tmp_path: Path) -> None:
     text = extract_document(path).text
     assert "Outer cell" in text
     assert "Inner value" in text
+
+
+def test_docx_toc_styled_paragraphs_and_dot_leader_lines_are_dropped(tmp_path: Path) -> None:
+    doc = Document()
+    doc.styles.add_style("TOC 1", WD_STYLE_TYPE.PARAGRAPH)
+    doc.add_paragraph("Field Guide")
+    doc.add_paragraph("Contents", style="TOC Heading")
+    doc.add_paragraph("Birds\t3", style="TOC 1")  # Word tab leader: no literal dots
+    doc.add_paragraph("Mammals\t9", style="TOC 1")
+    for line in ["Insects .......... 14", "Reptiles .......... 20", "Fish .......... 31"]:
+        doc.add_paragraph(line)  # hand-typed ToC lines
+    doc.add_paragraph("Birds")
+    doc.add_paragraph("Most birds migrate in autumn.")
+    path = tmp_path / "toc.docx"
+    doc.save(str(path))
+
+    assert extract_document(path).text.split("\n\n") == [
+        "Field Guide",
+        "Birds",
+        "Most birds migrate in autumn.",
+    ]
 
 
 def test_docx_without_text_raises_no_extractable_text(tmp_path: Path) -> None:

@@ -206,6 +206,12 @@ Sizes are in **characters** (default 1000; overlap default 200, only for
 rather than silently adjusted. Each source file has **one active
 representation**: re-indexing it with other settings replaces the old chunks.
 
+Table-of-contents entries (`2. Methodology ........ 8`) are dropped during
+extraction for both PDF and DOCX, so ToC pages don't outrank the sections they
+list. Documents indexed before this filter keep their old chunks until you
+re-index them with `--on-duplicate replace`. They are still recognized as
+duplicates by path and file hash, although their extracted-text hash changes.
+
 <details>
 <summary><b>Choosing a strategy</b>: trade-offs and measured results (click to expand)</summary>
 
@@ -562,7 +568,7 @@ document-retrieval-pipeline/
 │   ├── document_manager.py      list and delete documents
 │   │
 │   ├── extractors.py            PDF (pypdf) and DOCX (python-docx) text extraction
-│   ├── text_normalization.py    conservative Unicode and whitespace cleaning
+│   ├── text_normalization.py    conservative cleaning and table-of-contents removal
 │   ├── chunking.py              overlap · sentence · paragraph strategies
 │   ├── duplicate_detector.py    path, file-hash and content-hash matching
 │   ├── embeddings.py            Gemini adapter: batching, token checks, rate limits
@@ -607,6 +613,10 @@ document-retrieval-pipeline/
 - **Exact duplicates only.** Matching uses the path, the file hash, and the extracted-text hash; near-duplicates are not detected.
 - **One active chunking strategy per file.** Re-indexing with other settings replaces the previous chunks.
 - **PDF text quality varies.** Multi-column layouts can interleave, typographic ligatures (`ﬁ`) and line-break hyphens are kept, and page numbers are PDF page positions rather than printed page labels.
+- **Table-of-contents removal is heuristic.** It errs toward keeping text:
+  - It is skipped for a ToC printed after the PDF's front matter, and for ToC lines with no dot leader.
+  - The first line of a ToC title that wraps onto two lines is left behind, as is an entry whose page number is glued to the next word (`Information....5In`).
+  - Inside the front matter, a run of 3+ dotted lines ending in increasing integers (e.g. a dotted price list) would be treated as a ToC and removed.
 
 Future improvements: OCR, cleaner PDF text extraction, an embedding cache so
 retries don't spend quota twice, an HNSW index for larger collections, and

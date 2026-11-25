@@ -1,10 +1,10 @@
-"""Tests for conservative text cleaning."""
+"""Tests for conservative text cleaning and table-of-contents removal."""
 
 from __future__ import annotations
 
 import pytest
 
-from src.text_normalization import clean_text
+from src.text_normalization import clean_text, remove_toc_entries
 
 
 def test_unicode_is_normalized_to_nfc() -> None:
@@ -53,3 +53,128 @@ def test_cleaning_is_idempotent() -> None:
     raw = "  Á\r\n\r\n\r\nb\t\tc\x00  \n d  "
     once = clean_text(raw)
     assert clean_text(once) == once
+
+
+# --- Table-of-contents removal ------------------------------------------------
+
+
+_TOC_BLOCK = "1. Overview .... 2\n2. Background .... 4\n3. Results .... 9"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "1. Introduction .... 3",
+        "2. Background & Objectives . . . . 7",
+        "3.2 Data Retention Policy ........................ 128",
+        "Appendix A …… 42",
+        "Appendix B ……… 43",
+        "Glossary ·········· 51",
+        "Summary....9",
+    ],
+)
+def test_toc_entry_line_shapes_are_removed(line: str) -> None:
+    # Two fixed entries (pages 1, 1) plus the entry under test (page >= 1).
+    text = f"Body before.\nPreface .... 1\nScope .... 1\n{line}\nBody after."
+    assert remove_toc_entries(text) == "Body before.\nBody after."
+
+
+def test_roman_front_matter_followed_by_arabic_pages_is_removed() -> None:
+    text = "Foreword ..... iv\nPreface ..... XII\n1. Introduction .... 1\n2. Scope .... 3\nBody."
+    assert remove_toc_entries(text) == "Body."
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Name: ..........",  # form blank: no page number
+        "Wait.... what?",
+        "Wait.... did it work",
+        "It was fine.... mix",  # "mix" is not a front-matter numeral
+        "Version 1.2.3",
+        "Revenue grew 12% ... 4",  # three dots is an ellipsis, not a leader
+        "See chapter 4 for details.",
+    ],
+)
+def test_lines_that_are_not_toc_entries_are_kept(line: str) -> None:
+    text = f"{_TOC_BLOCK}\n{line}\nBody after."
+    assert remove_toc_entries(text) == f"{line}\nBody after."
+
+
+def test_raw_layout_entries_with_wide_spacing_are_removed() -> None:
+    raw = (
+        "   1 .     Trends in tenure       . . . . . . . . .    3\n"
+        "   2 .     Household type  .  .  .  .  .  .  .  .   .  6\n"
+        "PART C        ABOUT YOUR TENANCY AGREEMENT ..............8\n"  # tab stop after label
+        "7                    Other data sources ..................... 9\n"
+        "   Body text."
+    )
+    assert remove_toc_entries(raw) == "Body text."
+
+
+def test_two_column_lines_with_body_text_beside_toc_are_kept() -> None:
+    # Layout extraction put a body column and a ToC column on the same lines.
+    body_beside_toc = [
+        "This Report presents the preliminary findings            4 .  Ethnicity  .  .  .  9",
+        "from the final year of the survey.                       5 .  Economic status . . 10",
+    ]
+    raw = "\n".join(
+        [
+            "                    1 .  Trends in tenure . . . . . . . . 3",
+            "                    2 .  Household type . . . . . . . . 6",
+            *body_beside_toc,
+            "                    3 .  Household size . . . . . . . . 7",
+        ]
+    )
+    assert remove_toc_entries(raw) == "\n".join(body_beside_toc)
+
+
+def test_fewer_than_three_candidates_are_kept() -> None:
+    text = "Prices\nCoffee .... 3\nTotal .... 42"
+    assert remove_toc_entries(text) == text
+
+
+def test_questionnaire_answer_codes_that_restart_are_kept() -> None:
+    text = (
+        "Q1. Do you trade online?\nYes .......... 1\nNo .......... 2\n(Don't know) .... 3"
+        "\n\nQ2. Have you exported?\nYes .......... 1\nNo .......... 2"
+    )
+    assert remove_toc_entries(text) == text
+
+
+def test_single_question_answer_codes_one_to_k_are_kept() -> None:
+    text = "Q3. Size?\nSmall .......... 1\nMedium .......... 2\nLarge .......... 3"
+    assert remove_toc_entries(text) == text
+
+
+def test_toc_heading_is_removed_with_its_entries() -> None:
+    text = f"Annual Report\n\nTable of Contents\n{_TOC_BLOCK}\n\nOverview\n\nThe year went well."
+    assert remove_toc_entries(text) == "Annual Report\n\nOverview\n\nThe year went well."
+
+
+@pytest.mark.parametrize("heading", ["Contents", "CONTENTS:", "table of contents"])
+def test_toc_heading_variants_are_removed_with_entries(heading: str) -> None:
+    assert remove_toc_entries(f"{heading}\n{_TOC_BLOCK}\n\nBody.") == "Body."
+
+
+def test_contents_heading_without_entries_is_kept() -> None:
+    text = "Contents\n\nThe box contents are listed below."
+    assert remove_toc_entries(text) == text
+
+
+def test_toc_only_text_becomes_empty() -> None:
+    assert remove_toc_entries(f"Contents\n{_TOC_BLOCK}") == ""
+
+
+def test_blank_lines_left_by_removed_entries_are_collapsed() -> None:
+    text = "Intro\n\nA .... 2\n\nB .... 4\n\nC .... 9\n\nBody"
+    assert remove_toc_entries(text) == "Intro\n\nBody"
+
+
+def test_toc_removal_is_idempotent() -> None:
+    once = remove_toc_entries(f"Title\n\nContents\n{_TOC_BLOCK}\n\nBody text.")
+    assert remove_toc_entries(once) == once
+
+
+def test_toc_removal_of_empty_text() -> None:
+    assert remove_toc_entries("") == ""

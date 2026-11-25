@@ -260,6 +260,26 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 
 ---
 
+## Post-release enhancement - Table-of-contents filtering
+
+**Status:** [x] Complete and verified
+
+**Why:** With the `paragraph` strategy, ToC chunks (`2. Background & Objectives .... 7 / 3. Methodology .... 8`) ranked above the body text they point to, because they pack many section titles into a few hundred characters.
+
+- [x] `remove_toc_entries()` in `text_normalization.py`. It judges one block as a whole: 3+ dot-leader lines with page numbers that never decrease and are not exactly `1, 2, 3, ...`. Questionnaire answer codes and two-column body lines are kept.
+- [x] PDF: applied to the raw layout text of front-matter pages (the first `max(15, ceil(pages / 3))`).
+- [x] DOCX: applied to the body text; paragraphs with Word ToC styles are skipped.
+- [x] Unit tests for the filter and for PDF/DOCX extraction (no network, no database).
+- [x] Spec, README, and limitations updated.
+
+**Verification:** Full unit suite: 585 passed, 3 skipped (live Gemini tests). Before this change: 547 passed, 3 skipped. On a local folder of about 100 sample PDFs, extraction only (no API calls):
+- Pages changed: only front-matter ToC / list-of-tables pages, in 18 files.
+- Questionnaire appendices with dotted answer codes are unchanged.
+- The body text of a two-column cover page with a side ToC is intact.
+- Re-indexing and live search were not re-run as part of this check.
+
+---
+
 ## Final release checklist
 
 - [x] Single PDF indexing command works.
