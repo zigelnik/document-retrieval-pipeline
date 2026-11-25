@@ -3,20 +3,20 @@
 Running notes on every command action and every handled error case. Update
 this file whenever a milestone adds a command, an option, or an error path.
 
-**Last updated:** Milestone 4 (semantic search).
+**Last updated:** Milestone 5 (document management, folder indexing, and terminal UX).
 
 Contents:
 
 1. [Commands](#1-commands)
 2. [Exit codes](#2-exit-codes)
 3. [Error handling](#3-error-handling)
-4. [Planned commands (not implemented yet)](#4-planned-commands-not-implemented-yet)
+4. [Planned commands](#4-planned-commands)
 
 ---
 
 ## 1. Commands
 
-### 1.1 `index_documents.py`: index one PDF or DOCX file
+### 1.1 `index_documents.py --file`: index one PDF or DOCX file
 
 ```text
 python index_documents.py --file PATH --strategy {overlap,sentence,paragraph}
@@ -34,7 +34,7 @@ stop before anything is sent to Gemini.
 
 | Option | Required | Values | Default | Notes |
 |---|---|---|---|---|
-| `--file` | yes | path to `.pdf` or `.docx` | none | Extension checked first (case-insensitive); stored as the absolute resolved path. |
+| `--file` | yes (or `--folder`, see [1.2](#12-index_documentspy---folder-index-every-pdfdocx-file-in-a-folder)) | path to `.pdf` or `.docx` | none | Extension checked first (case-insensitive); stored as the absolute resolved path. `--file` and `--folder` are mutually exclusive. |
 | `--strategy` | yes | `overlap`, `sentence`, `paragraph` | none | One active strategy per source path. |
 | `--chunk-size` | no | integer > 0 (characters) | `1000` | Characters, not tokens. Chunks over Gemini's 2,048-token limit are rejected, never truncated. |
 | `--overlap` | no | integer >= 0 (characters) | `200` for `overlap`, `0` otherwise | Only for `overlap`, and must be smaller than `--chunk-size`. A non-zero value with `sentence`/`paragraph` is rejected. |
@@ -108,7 +108,166 @@ python index_documents.py --file .\docs\example.pdf --strategy sentence --on-dup
 python index_documents.py --file .\docs\copy.pdf --strategy paragraph --on-duplicate replace --replace-id <UUID>
 ```
 
-### 1.2 `search.py`: semantic search across all indexed chunks
+### 1.2 `index_documents.py --folder`: index every PDF/DOCX file in a folder
+
+```text
+python index_documents.py --folder DIR --strategy {overlap,sentence,paragraph}
+                          [--recursive] [--chunk-size N] [--overlap N]
+                          [--on-duplicate {ask,skip,replace,cancel}]
+python index_documents.py --folder DIR --interactive [--recursive]
+                          [--strategy S] [--chunk-size N] [--overlap N]
+                          [--on-duplicate {ask,skip,replace,cancel}]
+```
+
+Pipeline: scan the folder (locally), print what was found, then index each
+selected file with **the same indexing service and duplicate handling as
+`--file`** (`IndexingService.index_file`), one file at a time, each in its own
+database transaction. All files share one strategy and one set of chunk
+settings.
+
+#### Options (in addition to 1.1)
+
+| Option | Required | Default | Notes |
+|---|---|---|---|
+| `--folder` | yes (instead of `--file`) | none | The folder to scan. Stored paths are absolute and resolved. |
+| `--recursive` | no | off (top level only) | Also scan subfolders. Symbolic links to folders are not followed. Only with `--folder`. |
+| `--interactive` | no | off | Choose files, strategy, and chunk settings at prompts. Only with `--folder`; needs an interactive terminal. `--strategy` becomes optional; `--strategy`, `--chunk-size`, and `--overlap` act as prompt defaults (and are still validated when given). |
+| `--replace-id` | not allowed | | Usage error with `--folder`: one replacement target cannot apply to a batch. |
+
+#### Discovery
+
+- Only regular files ending in `.pdf` or `.docx` (any letter case) are
+  indexed. Every other regular file is counted as **ignored** and reported.
+  A folder named like a document (`x.pdf/`) is a folder, not a document.
+- Files are processed in a stable order: by path relative to the folder,
+  case-insensitive (`A.docx`, `b.pdf`, `sub/c.docx`).
+- A subfolder that cannot be listed is skipped with a warning; the folder
+  itself must be listable.
+- If no PDF/DOCX files are found, a message is printed and the command exits
+  0 without connecting to the database or Gemini.
+
+#### Per-file processing
+
+| Outcome | Cause | Effect on the batch |
+|---|---|---|
+| succeeded | Indexed as a new document, or replaced one (`replace` policy or answer) | Continues |
+| skipped | `--on-duplicate skip`, or `skip` at the prompt | Continues; the file is not sent to Gemini |
+| failed | Any expected error for that file: unsupported/corrupt/empty file, duplicate needing an answer without a terminal, ambiguous replace target, Gemini error (including quota), database error | Continues with the next file. The failed file changes nothing (its transaction is rolled back). |
+| cancelled | `--on-duplicate cancel` on a duplicate, `cancel` at the prompt, or end-of-input at the prompt | **Stops the batch.** Files already processed stay stored; the remaining files are listed as *not processed*. |
+| interrupted | Ctrl+C | Stops the batch; the summary is still printed. The file in progress has its unfinished transaction rolled back. |
+
+With `--on-duplicate ask` (the default) and an interactive terminal, the
+duplicate prompt from 1.1 is shown for each duplicate file. Without a
+terminal, each duplicate file fails with the instruction to choose an explicit
+policy; new files are still indexed. Two files in the same batch with equal
+content are duplicates of each other: the second one meets the first one's
+stored record and the policy applies.
+
+#### Interactive mode (`--interactive`)
+
+1. A numbered table of the discovered files (relative path, type, size).
+2. `Files to index (numbers like 1,3,5-7, or 'all') (all):` numbers and
+   inclusive ranges separated by commas or spaces; `all` or `*` selects every
+   file. Invalid input (out of range, backwards range, text) is explained and
+   asked again.
+3. `Chunking strategy [overlap/sentence/paragraph]`, `Chunk size in
+   characters (1000)`, and for `overlap` only `Overlap in characters (200)`.
+   Invalid combinations (for example overlap >= chunk size) are explained and
+   all three are asked again.
+4. `Index N of M files with <settings>? Chunk text is sent to Google's Gemini
+   API for embedding [y/n] (y):` answering `n` (or end-of-input at any of
+   these prompts) prints `Cancelled: no files were indexed.` and exits 1.
+
+#### Output
+
+```text
+Found 2 PDF/DOCX files in C:\...\docs (top level only); ignored 1 other file.
+Indexing 2 files with paragraph, size 1000.
+
+[1/2] broken.pdf
+    Extracting text from broken.pdf...
+    failed: Could not read PDF 'broken.pdf': the file appears to be corrupt or unreadable (PdfStreamError).
+[2/2] guide.docx
+    Extracting text from guide.docx...
+    Generating embeddings for 3 chunks with gemini-embedding-001...
+    Saving to database...
+    indexed: 3 chunks, document 8e21b855-... (1.84 s)
+
+Batch summary
+(table: #, File, Status, Chunks, Time, Details)
+Succeeded  1 (1 indexed, 0 replaced)
+Skipped    0
+Failed     1
+Ignored    1 (not PDF/DOCX)
+Elapsed    1.86 s
+```
+
+The per-file table repeats each failure's message and each skip's existing
+document IDs. A `Not processed` total appears after a cancel or Ctrl+C.
+Progress lines (and Gemini rate-limit waits) are indented under the file
+they belong to. Document text is never printed.
+
+#### Examples
+
+```powershell
+python index_documents.py --folder .\docs --strategy paragraph
+python index_documents.py --folder .\docs --recursive --strategy overlap --chunk-size 1000 --overlap 200
+python index_documents.py --folder .\docs --strategy sentence --on-duplicate skip
+python index_documents.py --folder .\docs --interactive
+python index_documents.py --folder .\docs --recursive --interactive --strategy overlap --chunk-size 800
+```
+
+### 1.3 `manage_documents.py`: list or delete indexed documents
+
+```text
+python manage_documents.py --list
+python manage_documents.py --delete UUID [--yes]
+```
+
+Nothing is sent to Gemini. `--list` and `--delete` are mutually exclusive and
+one of them is required.
+
+#### `--list`
+
+Prints one row per document, ordered by filename (case-insensitive), then
+source path:
+
+| Column | Content |
+|---|---|
+| Document (filename, path, ID) | Filename, absolute source path (wraps when long), document UUID (never split) |
+| Strategy | Strategy, chunk size, and (for `overlap`) overlap, one per line |
+| Chunks | Number of stored chunks |
+| Created / Updated | Creation and last replacement time, local time to the minute |
+
+Followed by the totals, e.g. `1 document, 241 chunks.` The table fits an
+80-column terminal without cropping. With no documents:
+`No documents are indexed yet. Index one with, for example: python index_documents.py --file PATH --strategy paragraph` (exit 0).
+
+#### `--delete UUID [--yes]`
+
+1. Looks up the document (unknown ID: error, exit 1, nothing deleted).
+2. Without `--yes`: shows the document (ID, file, path, strategy, chunk count,
+   timestamps) and asks `Delete this document and its N chunks? [y/n] (n):`.
+   The default is **no**; `n` or end-of-input prints `Cancelled: nothing was
+   deleted.` (exit 1). Without an interactive terminal, nothing is deleted and
+   the command tells you to re-run with `--yes` (exit 1); it never waits for
+   input.
+3. Deletes the document row in one transaction (the row is locked first, so
+   the reported chunk count is what is deleted). Its chunks are deleted by the
+   `ON DELETE CASCADE` foreign key. Prints
+   `Deleted document <UUID> ('<file>') and its N chunks.` (exit 0).
+
+Individual chunk deletion and delete-all are not supported.
+
+#### Examples
+
+```powershell
+python manage_documents.py --list
+python manage_documents.py --delete 83d1538c-a7a7-4411-b99f-87f57490f72e
+python manage_documents.py --delete 83d1538c-a7a7-4411-b99f-87f57490f72e --yes
+```
+
+### 1.4 `search.py`: semantic search across all indexed chunks
 
 ```text
 python search.py --query TEXT [--top-k N] [--filename NAME]
@@ -188,7 +347,7 @@ section becomes one chunk (12 in total). The paraphrased queries in
 example `"Where can I charge my electric car?"` →
 `office_facilities.docx` / `Parking`.
 
-### 1.3 `python -m src.database`: database health check
+### 1.5 `python -m src.database`: database health check
 
 Connects using `POSTGRES_URL` and prints the PostgreSQL version, the pgvector
 extension version, and whether the `documents` and `document_chunks` tables
@@ -200,7 +359,7 @@ exist.
 | pgvector missing or tables missing | `pgvector extension: NOT INSTALLED` / `Missing tables: … (apply db/init.sql)`, then `Database health: FAILED` | 1 |
 | Configuration or connection error | `Error: <message>` on stderr | 1 |
 
-### 1.4 Database container
+### 1.6 Database container
 
 ```powershell
 docker compose up -d        # start PostgreSQL + pgvector (health check: pg_isready)
@@ -214,7 +373,7 @@ docker exec -it document-retrieval-db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTG
 `db/init.sql` runs only when the volume is first created. It is idempotent
 and can be re-applied manually (see README).
 
-### 1.5 Tests
+### 1.7 Tests
 
 ```powershell
 pytest                                  # unit + integration (integration skips if the DB is unreachable)
@@ -224,12 +383,13 @@ $env:RUN_LIVE_GEMINI_TESTS="1"; pytest -m live_gemini   # real Gemini API calls 
 $env:RUN_LIVE_GEMINI_TESTS="1"; pytest tests/test_search_live.py -v -s   # known-answer search evaluation (Gemini + DB)
 ```
 
-Indexing integration tests write only documents under the pytest temporary
-directory and delete them afterwards. Search integration tests (and the
-known-answer evaluation) run on private temporary copies of the tables, so
-they never read or change existing documents.
+Indexing, folder-indexing, and deletion integration tests write only
+documents under the pytest temporary directory and delete them afterwards.
+Search and document-listing integration tests (and the known-answer
+evaluation) run on private temporary copies of the tables, so they never read
+or change existing documents.
 
-### 1.6 Test fixtures
+### 1.8 Test fixtures
 
 ```powershell
 python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX fixtures, including tests/fixtures/search_corpus/
@@ -241,10 +401,10 @@ python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX
 
 | Code | Meaning | Commands |
 |---|---|---|
-| 0 | Indexed, replaced, or skipped / search results printed, or nothing to search (empty index, unknown filename) / health OK | `index_documents.py`, `search.py`, `src.database` |
-| 1 | Any expected error (message on stderr, no traceback); a cancelled duplicate run; health check FAILED | `index_documents.py`, `search.py`, `src.database` |
-| 2 | Invalid command-line arguments (argparse usage error) | `index_documents.py`, `search.py` |
-| 130 | Interrupted with Ctrl+C (an open transaction is rolled back) | `index_documents.py`, `search.py` |
+| 0 | Indexed, replaced, or skipped / folder batch with no failed file (also when every file was skipped, or no PDF/DOCX file was found) / search results printed, or nothing to search (empty index, unknown filename) / documents listed (even none) / document deleted / health OK | all |
+| 1 | Any expected error (message on stderr, no traceback); a cancelled duplicate run; a folder batch with at least one failed file, or one that was cancelled (duplicate `cancel`, or declined at the interactive confirmation); `--interactive` without a terminal; deletion declined, not confirmable (no terminal and no `--yes`), or unknown document ID; health check FAILED | all |
+| 2 | Invalid command-line arguments (argparse usage error) | `index_documents.py`, `search.py`, `manage_documents.py` |
+| 130 | Interrupted with Ctrl+C (an open transaction is rolled back; a folder batch still prints its summary) | `index_documents.py`, `search.py`, `manage_documents.py` |
 
 ---
 
@@ -272,7 +432,7 @@ python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX
 | `ConfigurationError` | A required setting is missing or invalid |
 | `DatabaseConnectionError` | PostgreSQL cannot be reached, the connection was lost, or pgvector cannot be registered |
 | `DatabaseOperationError` | A query or write failed; the transaction was rolled back |
-| `SourceFileNotFoundError` | The input path does not exist or is not a file |
+| `SourceFileNotFoundError` | The input file does not exist or is not a file; or the `--folder` path does not exist, is not a folder, or cannot be listed |
 | `UnsupportedFileTypeError` | The extension is not `.pdf` or `.docx` |
 | `DocumentExtractionError` | The file is corrupt, encrypted, or unreadable |
 | `NoExtractableTextError` | The file was read but contains no usable text |
@@ -292,7 +452,11 @@ python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX
 
 | Case | Message (abridged) |
 |---|---|
-| `--file` or `--strategy` missing | `the following arguments are required: …` |
+| Neither `--file` nor `--folder` | `one of the arguments --file --folder is required` |
+| Both `--file` and `--folder` | `argument --folder: not allowed with argument --file` |
+| `--strategy` missing (without `--folder --interactive`) | `the following arguments are required: --strategy (or use --folder with --interactive to choose it at a prompt)` |
+| `--recursive` or `--interactive` without `--folder` | `--recursive can only be used with --folder` / `--interactive can only be used with --folder` |
+| `--replace-id` with `--folder` | `--replace-id can only be used with --file` |
 | Unknown `--strategy` / `--on-duplicate` value | `invalid choice: …` |
 | `--chunk-size` not an integer, or <= 0 | `must be an integer` / `must be a positive integer` |
 | `--overlap` not an integer, or < 0 | `must be an integer` / `must be a non-negative integer` |
@@ -304,6 +468,12 @@ python tests/fixtures/generate_fixtures.py   # regenerate the synthetic PDF/DOCX
 | `search.py`: `--query` empty or whitespace | `argument --query: The search query is empty. Provide some text to search for.` |
 | `search.py`: `--top-k` not an integer, or outside 1-100 | `argument --top-k: must be an integer from 1 to 100 (got 'x')` |
 | `search.py`: `--filename` empty or whitespace | `argument --filename: The filename filter is empty. …` |
+| `manage_documents.py`: neither or both of `--list`/`--delete` | `one of the arguments --list --delete is required` / `… not allowed with argument …` |
+| `manage_documents.py`: `--delete` value not a UUID | `argument --delete: must be a document UUID (got 'x')` |
+| `manage_documents.py`: `--yes` without `--delete` | `--yes can only be used with --delete` |
+
+In interactive folder mode, `--chunk-size`/`--overlap` without `--strategy`
+are only prompt defaults; they are validated after the strategy is chosen.
 
 Effect: nothing read, nothing sent, nothing written.
 
@@ -447,7 +617,51 @@ Argument errors are in stage A.
 | Embedder with another model or size (programming error) | `ConfigurationError` | `The embedder must use gemini-embedding-001 with 768 dimensions …` |
 
 Not errors (exit 0, helpful message, no Gemini call): no documents indexed;
-`--filename` matches no chunks. See [1.2](#12-searchpy-semantic-search-across-all-indexed-chunks).
+`--filename` matches no chunks. See [1.4](#14-searchpy-semantic-search-across-all-indexed-chunks).
+
+#### J. Folder indexing (`index_documents.py --folder`)
+
+Before any file is processed (exit 1; nothing sent, nothing written):
+
+| Case | Exception | Message (abridged) |
+|---|---|---|
+| Folder does not exist | `SourceFileNotFoundError` | `Folder not found: <path>` |
+| Path is a file | `SourceFileNotFoundError` | `Not a folder: <path>. Use --file to index a single file.` |
+| Folder cannot be listed (permissions) | `SourceFileNotFoundError` | `Could not list folder <path> (<Class>).` |
+| `--interactive` without an interactive terminal | (none) | `--interactive needs an interactive terminal to ask in. Run without --interactive and give --strategy instead.` |
+| Configuration or database connection error | stages B and C | Same messages; reported after the scan, before any file |
+
+Not errors: no PDF/DOCX files found (message, exit 0, no database or Gemini
+connection); an unreadable subfolder (warning, skipped).
+
+Per file: every error of stages D (input/extraction), E (duplicates), F
+(Gemini), and G (database write) fails **only that file**. It is printed as
+`failed: <message>` under the file, repeated in the summary table, and
+counted in `Failed`. The batch continues; the exit code is 1 if any file
+failed. A failed file never leaves partial rows (its transaction is rolled
+back). A Gemini quota error fails the current file; the next file is still
+attempted (a per-minute limit has usually reset by then; a used-up daily
+quota fails each remaining file quickly).
+
+| Case | Output | Exit |
+|---|---|---|
+| Duplicate `cancel` (policy, answer, or end-of-input at the prompt) | `cancelled: no changes were made; stopping the batch`, then summary and `Batch cancelled: the remaining N files were not processed.` | 1 |
+| Declined (or end-of-input) at an interactive selection prompt | `Cancelled: no files were indexed.` | 1 |
+| Ctrl+C during the batch | Summary, then `Interrupted during '<file>': any unfinished database transaction was rolled back.` | 130 |
+
+#### K. Document management (`manage_documents.py`; nothing sent to Gemini)
+
+Stages B (`POSTGRES_URL`) and C (database connection) apply unchanged.
+
+| Case | Exception | Message (abridged) | Exit |
+|---|---|---|---|
+| `--delete` with an unknown ID (including deleted concurrently before the delete) | `DocumentNotFoundError` | `No indexed document has the ID <UUID>. Run manage_documents.py --list to see document IDs.` | 1 |
+| `--delete` without `--yes` and without an interactive terminal | (none) | `Deleting document <UUID> needs confirmation, but there is no interactive terminal to ask in. Nothing was deleted. Re-run with --yes to delete without a prompt.` | 1 |
+| Confirmation answered `n`, or end-of-input | (none) | `Cancelled: nothing was deleted.` | 1 |
+| List query fails | `DatabaseOperationError` | `Could not list indexed documents: database error (<Class>). …` | 1 |
+| Delete fails | `DatabaseOperationError` | `Could not delete document <UUID>: database error (<Class>). The transaction was rolled back; no changes were made.` | 1 |
+| Connection lost | `DatabaseConnectionError` | `Could not <list indexed documents / look up document <UUID> / delete document <UUID>>: the database connection failed (<Class>). No changes were made.` | 1 |
+| Ctrl+C | (none) | `Interrupted. Nothing was deleted unless the deletion had completed.` | 130 |
 
 ### 3.4 Internal guards (programming errors)
 
@@ -463,13 +677,8 @@ by the CLI and show a traceback.
 
 ---
 
-## 4. Planned commands (not implemented yet)
+## 4. Planned commands
 
-From `docs/PROJECT_SPEC.md`. Move each entry into section 1, with its errors in
-section 3, when its milestone is implemented.
-
-| Milestone | Command | Planned actions |
-|---|---|---|
-| M5 | `manage_documents.py --list` | List ID, filename, path, strategy, chunk count, timestamps. |
-| M5 | `manage_documents.py --delete UUID [--yes]` | Delete a document and its chunks (cascade) after confirmation; `--yes` skips the prompt. Planned error: unknown ID (not found). |
-| M5 | `index_documents.py --folder DIR [--recursive] [--interactive]` | Batch indexing; per-file success/skipped/failed; one failure does not stop the batch. |
+None. Every command in `docs/PROJECT_SPEC.md` section 4 is implemented
+(Milestone 5 added folder indexing and `manage_documents.py`). Milestone 6
+hardens and documents them without adding commands.
