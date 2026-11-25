@@ -243,3 +243,52 @@ python manage_documents.py --delete <UUID> --yes  # no prompt, for scripts
 
 Every option, exit code and error message is documented in
 [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md).
+
+---
+
+## Demo: four documents, nine questions
+
+The repository ships a small synthetic corpus in
+[`tests/fixtures/search_corpus/`](tests/fixtures/search_corpus): an IT security
+policy (PDF), a remote work guide, a travel expense policy, and an office
+facilities guide (DOCX). With `paragraph` chunks of 200 characters, each
+section becomes one chunk (12 in total). The whole demo uses about 20 Gemini
+requests.
+
+```bash
+# 1. Index the folder
+python index_documents.py --folder tests/fixtures/search_corpus --strategy paragraph --chunk-size 200
+
+# 2. Ask questions in your own words
+python search.py --query "Where can I charge my electric car?" --top-k 3
+python search.py --query "I typed the wrong password too many times and now I can't get in" --top-k 3
+python search.py --query "How much can I spend on food while travelling?" --filename travel_expense_policy.docx --top-k 2
+
+# 3. Re-index one file: the duplicate is detected
+python index_documents.py --file tests/fixtures/search_corpus/remote_work_guide.docx --strategy paragraph --chunk-size 200 --on-duplicate skip
+
+# 4. Re-chunk it with another strategy (replaces its chunks, keeps its ID)
+python index_documents.py --file tests/fixtures/search_corpus/remote_work_guide.docx --strategy sentence --chunk-size 300 --on-duplicate replace
+
+# 5. List, then delete a document
+python manage_documents.py --list
+python manage_documents.py --delete <UUID from the list> --yes
+```
+
+The queries deliberately avoid the documents' own wording, so a hit requires
+semantic matching rather than keyword overlap:
+
+| Query | Expected top result |
+|---|---|
+| I typed the wrong password too many times and now I can't get in | `it_security_policy.pdf` · Account Lockout |
+| How long does a new password have to be? | `it_security_policy.pdf` · Password Policy |
+| My phone with the login code app was stolen | `it_security_policy.pdf` · Multi-factor Authentication |
+| remote connection to the company network keeps disconnecting | `remote_work_guide.docx` · Connecting Securely |
+| Will the company pay for a desk chair for my home? | `remote_work_guide.docx` · Home Office Equipment |
+| How do I get my money back after a business trip? | `travel_expense_policy.docx` · Claiming Expenses |
+| How much can I spend on food while travelling? | `travel_expense_policy.docx` · Meal Allowance |
+| Can I bring a guest into the building? | `office_facilities.docx` · Building Access |
+| Where can I charge my electric car? | `office_facilities.docx` · Parking |
+
+The same nine checks run automatically in the opt-in live test
+`tests/test_search_live.py`.
