@@ -145,3 +145,36 @@ filename condition, then `ORDER BY embedding <=> query_vector, id LIMIT top_k`.
 The score shown is `1 − (embedding <=> query_vector)`.
 
 </details>
+
+---
+
+## Quick start
+
+**Prerequisites:** Python 3.11+ (verified on 3.14), Docker with Docker
+Compose, and a [Gemini API key](https://aistudio.google.com/apikey).
+
+```bash
+# 1. Install
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+# 2. Configure: set GEMINI_API_KEY and a real POSTGRES_PASSWORD
+cp .env.example .env               # Windows: copy .env.example .env
+
+# 3. Start the database (PostgreSQL 16 + pgvector; schema is created on first start)
+docker compose up -d
+python -m src.database             # health check: should end with "Database health: OK"
+```
+
+| Variable | Purpose |
+|---|---|
+| `GEMINI_API_KEY` | Gemini Developer API key used for all embeddings. |
+| `POSTGRES_URL` | Connection URL used by the app, e.g. `postgresql://document_app:PASSWORD@localhost:5432/document_retrieval`. Its user, password, database and port must match the values below. |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` | Used by Docker Compose to create the database. |
+
+`.env` is git-ignored. Secrets are never printed: error messages name the
+missing variable, not its value.
+
+Stopping the database: `docker compose down` keeps your data in the
+`postgres_data` volume. `docker compose down -v` **deletes all indexed data**.
