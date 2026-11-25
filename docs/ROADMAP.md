@@ -262,18 +262,18 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 
 ## Final release checklist
 
-- [ ] Single PDF indexing command works.
-- [ ] Single DOCX indexing command works.
-- [ ] All three chunking strategies work and are tested.
-- [ ] Chunk size/overlap are configurable and validated.
-- [ ] Gemini embeddings use the correct model, task types, token validation, and dimensions.
-- [ ] PostgreSQL/pgvector persistence works.
-- [ ] Semantic search returns ranked chunks from all indexed documents.
-- [ ] Duplicate detection and user decision work.
-- [ ] Failed embedding/DB operations do not leave partial document records.
-- [ ] Document list/delete works.
-- [ ] Folder indexing and interactive selection work.
-- [ ] Errors are readable and never expose secrets.
-- [ ] `.env` is excluded from Git.
-- [ ] Unit and integration tests pass.
-- [ ] README is complete and reproducible.
+- [x] Single PDF indexing command works.
+- [x] Single DOCX indexing command works.
+- [x] All three chunking strategies work and are tested.
+- [x] Chunk size/overlap are configurable and validated.
+- [x] Gemini embeddings use the correct model, task types, token validation, and dimensions.
+- [x] PostgreSQL/pgvector persistence works.
+- [x] Semantic search returns ranked chunks from all indexed documents.
+- [x] Duplicate detection and user decision work.
+- [x] Failed embedding/DB operations do not leave partial document records.
+- [x] Document list/delete works.
+- [x] Folder indexing and interactive selection work.
+- [x] Errors are readable and never expose secrets.
+- [x] `.env` is excluded from Git.
+- [x] Unit and integration tests pass.
+- [x] README is complete and reproducible.
