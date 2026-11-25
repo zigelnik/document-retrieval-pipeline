@@ -1,27 +1,29 @@
-"""Index one PDF or DOCX file into PostgreSQL/pgvector.
+"""Index PDF and DOCX files into PostgreSQL/pgvector: one file or a whole folder.
 
 Examples:
     python index_documents.py --file ./docs/example.pdf --strategy paragraph
     python index_documents.py --file ./docs/example.pdf --strategy overlap --chunk-size 1000 --overlap 200
     python index_documents.py --file ./docs/example.docx --strategy sentence --on-duplicate replace
+    python index_documents.py --folder ./docs --strategy paragraph
+    python index_documents.py --folder ./docs --recursive --strategy overlap --chunk-size 1000 --overlap 200
 
-Data flow: the document is extracted and chunked locally; each chunk's text is
-sent to Google's Gemini API to generate its embedding. The original file is
+Data flow: documents are extracted and chunked locally; each chunk's text is
+sent to Google's Gemini API to generate its embedding. The original files are
 not uploaded.
 
 This script only parses arguments, renders output, and asks questions; the
-pipeline itself lives in ``src.indexing_service``.
+pipeline lives in ``src.indexing_service`` (one file) and
+``src.folder_indexing`` (discovery and per-file batch processing, which calls
+the same indexing service for every file).
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
-import os
 import sys
-from collections.abc import Sequence
-from datetime import datetime
-from uuid import UUID
+from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from rich.console import Console
 from rich.markup import escape
@@ -34,6 +36,14 @@ from src.database import PostgresDocumentRepository, connect
 from src.duplicate_detector import DuplicateCandidate
 from src.embeddings import GeminiEmbedder
 from src.exceptions import ChunkingValidationError, DocumentPipelineError
+from src.folder_indexing import (
+    BatchSummary,
+    FileOutcome,
+    FileStatus,
+    FolderIndexer,
+    FolderScan,
+    discover_documents,
+)
 from src.indexing_service import (
     ChunkSettings,
     DuplicateAction,
@@ -46,9 +56,16 @@ from src.indexing_service import (
     PreparedDocument,
     resolve_chunk_settings,
 )
+from src.terminal import (
+    document_id_argument,
+    format_settings,
+    format_timestamp,
+    plural,
+    stdin_is_interactive,
+)
 
 EXIT_OK = 0
-EXIT_FAILED = 1  # Errors, and a duplicate run that was cancelled.
+EXIT_FAILED = 1  # Errors, a cancelled run, and a folder run with any failed file.
 EXIT_INTERRUPTED = 130
 
 _EPILOG = """\
@@ -56,10 +73,14 @@ duplicate handling (--on-duplicate):
   ask      prompt for skip/replace/cancel (default; needs an interactive terminal)
   skip     leave the database unchanged (exit code 0)
   replace  replace the matching document and all its chunks
-  cancel   stop without changes (exit code 1)
+  cancel   stop without changes (exit code 1); in folder mode, stops the batch
 
 A file is a duplicate candidate when an indexed document has the same source
 path, identical file bytes, or identical normalized extracted text.
+
+folder mode (--folder): only .pdf and .docx files are indexed; other files are
+counted as ignored. Each file is indexed independently in its own transaction,
+so one failed file does not stop the others.
 
 Data flow: chunk text is sent to Google's Gemini API to generate embeddings.
 """
@@ -86,25 +107,28 @@ def _int(value: str) -> int:
         raise argparse.ArgumentTypeError(f"must be an integer (got {value!r})") from None
 
 
-def _uuid(value: str) -> UUID:
-    try:
-        return UUID(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"must be a document UUID (got {value!r})") from None
-
-
 def build_parser() -> argparse.ArgumentParser:
-    """Return the argument parser for the single-file indexing CLI."""
+    """Return the argument parser for the indexing CLI."""
     parser = argparse.ArgumentParser(
         prog="index_documents.py",
-        description="Index one PDF or DOCX file: extract text, chunk it, embed the "
+        description="Index PDF and DOCX files: extract text, chunk it, embed the "
         "chunks with Gemini, and store them in PostgreSQL/pgvector.",
         epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--file", required=True, help="path to a .pdf or .docx file")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--file", help="path to one .pdf or .docx file")
+    source.add_argument(
+        "--folder", metavar="DIR", help="index every .pdf and .docx file in this folder"
+    )
     parser.add_argument(
-        "--strategy", required=True, choices=SPLIT_STRATEGIES, help="chunking strategy"
+        "--recursive", action="store_true", help="with --folder: include subfolders"
+    )
+    parser.add_argument(
+        "--strategy",
+        choices=SPLIT_STRATEGIES,
+        default=None,
+        help="chunking strategy (required)",
     )
     parser.add_argument(
         "--chunk-size",
@@ -125,14 +149,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--on-duplicate",
         choices=[policy.value for policy in DuplicatePolicy],
         default=DuplicatePolicy.ASK.value,
-        help="what to do if the file is already indexed (default: ask)",
+        help="what to do if a file is already indexed (default: ask)",
     )
     parser.add_argument(
         "--replace-id",
-        type=_uuid,
+        type=document_id_argument,
         default=None,
         metavar="UUID",
-        help="with --on-duplicate replace: the document to replace when several match",
+        help="with --file and --on-duplicate replace: the document to replace when "
+        "several match",
     )
     return parser
 
@@ -143,8 +168,15 @@ def parse_args(
     """Parse and validate arguments. Exits with status 2 on invalid input."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.replace_id is not None and args.on_duplicate != DuplicatePolicy.REPLACE.value:
-        parser.error("--replace-id can only be used with --on-duplicate replace")
+    if args.recursive and args.folder is None:
+        parser.error("--recursive can only be used with --folder")
+    if args.replace_id is not None:
+        if args.folder is not None:
+            parser.error("--replace-id can only be used with --file")
+        if args.on_duplicate != DuplicatePolicy.REPLACE.value:
+            parser.error("--replace-id can only be used with --on-duplicate replace")
+    if args.strategy is None:
+        parser.error("the following arguments are required: --strategy")
     try:
         settings = resolve_chunk_settings(args.strategy, args.chunk_size, args.overlap)
     except ChunkingValidationError as exc:
@@ -152,16 +184,7 @@ def parse_args(
     return args, settings
 
 
-# --- Rendering ---------------------------------------------------------------
-
-
-def _format_settings(strategy: str, chunk_size: int, overlap: int) -> str:
-    text = f"{strategy}, size {chunk_size}"
-    return f"{text}, overlap {overlap}" if strategy == "overlap" else text
-
-
-def _timestamp(value: datetime) -> str:
-    return value.astimezone().strftime("%Y-%m-%d %H:%M")
+# --- Rendering: single file and duplicates -------------------------------------
 
 
 def describe_candidates(candidates: Sequence[DuplicateCandidate]) -> str:
@@ -179,16 +202,12 @@ def describe_candidates(candidates: Sequence[DuplicateCandidate]) -> str:
             f"      Match:     {reasons}\n"
             f"      File:      {escape(doc.filename)}\n"
             f"      Path:      {escape(doc.source_path)}\n"
-            f"      Strategy:  {_format_settings(doc.split_strategy, doc.chunk_size, doc.overlap)}"
-            f" ({doc.chunk_count} {_plural(doc.chunk_count, 'chunk')})\n"
-            f"      Created:   {_timestamp(doc.created_at)}   "
-            f"Updated: {_timestamp(doc.updated_at)}"
+            f"      Strategy:  {format_settings(doc.split_strategy, doc.chunk_size, doc.overlap)}"
+            f" ({doc.chunk_count} {plural(doc.chunk_count, 'chunk')})\n"
+            f"      Created:   {format_timestamp(doc.created_at)}   "
+            f"Updated: {format_timestamp(doc.updated_at)}"
         )
     return "\n".join(blocks)
-
-
-def _plural(count: int, noun: str) -> str:
-    return noun if count == 1 else f"{noun}s"
 
 
 def prompt_resolver(console: Console) -> DuplicateResolver:
@@ -200,7 +219,7 @@ def prompt_resolver(console: Console) -> DuplicateResolver:
         count = len(candidates)
         console.print(
             f"[yellow]'{escape(prepared.filename)}' matches {count} indexed "
-            f"{_plural(count, 'document')}:[/yellow]"
+            f"{plural(count, 'document')}:[/yellow]"
         )
         console.print(describe_candidates(candidates))
         same_source = next((c for c in candidates if c.is_same_source), None)
@@ -208,7 +227,7 @@ def prompt_resolver(console: Console) -> DuplicateResolver:
         if same_source is not None:
             console.print(
                 f"'replace' re-indexes document {same_source.document.id} (same source path) "
-                f"with {_format_settings(new.strategy, new.chunk_size, new.overlap)}."
+                f"with {format_settings(new.strategy, new.chunk_size, new.overlap)}."
             )
         try:
             action = Prompt.ask(
@@ -233,11 +252,11 @@ def prompt_resolver(console: Console) -> DuplicateResolver:
 
 
 def render_result(console: Console, result: IndexingResult) -> int:
-    """Print the outcome of an indexing run and return the exit code."""
+    """Print the outcome of a single-file indexing run and return the exit code."""
     name = escape(result.filename)
     if result.status is IndexingStatus.SKIPPED:
-        ids = ", ".join(str(c.document.id) for c in result.candidates)
-        console.print(f"Skipped '{name}': already indexed as {ids}. No changes were made.")
+        console.print(f"Skipped '{name}': already indexed as {_candidate_ids(result)}. "
+                      "No changes were made.")
         return EXIT_OK
     if result.status is IndexingStatus.CANCELLED:
         console.print(f"Cancelled '{name}': no changes were made.")
@@ -271,30 +290,208 @@ def render_result(console: Console, result: IndexingResult) -> int:
     return EXIT_OK
 
 
-# --- Entry point -------------------------------------------------------------
+def _candidate_ids(result: IndexingResult) -> str:
+    return ", ".join(str(c.document.id) for c in result.candidates)
 
 
-def stdin_is_interactive() -> bool:
-    """True when stdin is a real terminal that a person can answer prompts in.
+# --- Folder mode: discovery and batch output -------------
 
-    On Windows the ``NUL`` device (``< NUL``, or ``</dev/null`` in Git Bash)
-    reports ``isatty() == True``, so a console handle is also required there.
-    """
-    stdin = sys.stdin
-    if stdin is None or not stdin.isatty():
-        return False
-    if os.name != "nt":
-        return True
+
+def render_scan(console: Console, scan: FolderScan) -> None:
+    """Print what the folder scan found (supported, ignored, unreadable)."""
+    where = "including subfolders" if scan.recursive else "top level only"
+    found = len(scan.documents)
+    ignored = len(scan.ignored)
+    ignored_text = (
+        f"; ignored {ignored} other {plural(ignored, 'file')}" if ignored else ""
+    )
+    if found:
+        console.print(
+            f"Found {found} PDF/DOCX {plural(found, 'file')} in {escape(str(scan.folder))} "
+            f"({where}){ignored_text}."
+        )
+    else:
+        hint = "" if scan.recursive else " Use --recursive to include subfolders."
+        console.print(
+            f"No PDF or DOCX files found in {escape(str(scan.folder))} ({where})"
+            f"{ignored_text}. Nothing to index.{hint}"
+        )
+    if scan.unreadable_folders:
+        count = len(scan.unreadable_folders)
+        console.print(
+            f"[yellow]Warning:[/yellow] {count} {plural(count, 'subfolder')} could not be "
+            f"read and {'was' if count == 1 else 'were'} skipped: "
+            + ", ".join(escape(scan.relative(p)) for p in scan.unreadable_folders)
+        )
+
+
+def _outcome_line(outcome: FileOutcome) -> str:
+    """One-line Rich markup describing a finished file."""
+    result = outcome.result
+    if outcome.status is FileStatus.FAILED:
+        return f"[red]failed[/red]: {escape(outcome.error or 'unknown error')}"
+    assert result is not None
+    if outcome.status is FileStatus.SKIPPED:
+        return f"[yellow]skipped[/yellow]: already indexed as {_candidate_ids(result)}"
+    if outcome.status is FileStatus.CANCELLED:
+        return "cancelled: no changes were made; stopping the batch"
+    verb = "indexed" if result.status is IndexingStatus.INDEXED else "replaced"
+    return (
+        f"[green]{verb}[/green]: {result.chunk_count} "
+        f"{plural(result.chunk_count, 'chunk')}, document {result.document_id} "
+        f"({outcome.elapsed_seconds:.2f} s)"
+    )
+
+
+def batch_callbacks(
+    console: Console, scan: FolderScan
+) -> tuple[Callable[[int, int, Path], None], Callable[[FileOutcome], None]]:
+    """Return ``(on_file_start, on_file_done)`` callbacks that print live progress."""
+
+    def on_start(position: int, total: int, path: Path) -> None:
+        console.print(f"[bold]{escape(f'[{position}/{total}]')}[/bold] {escape(scan.relative(path))}")
+
+    def on_done(outcome: FileOutcome) -> None:
+        console.print(f"    {_outcome_line(outcome)}")
+
+    return on_start, on_done
+
+
+_STATUS_LABELS = {
+    FileStatus.SUCCEEDED: "[green]succeeded[/green]",
+    FileStatus.SKIPPED: "[yellow]skipped[/yellow]",
+    FileStatus.FAILED: "[red]failed[/red]",
+    FileStatus.CANCELLED: "cancelled",
+}
+
+
+def render_batch_summary(console: Console, scan: FolderScan, summary: BatchSummary) -> int:
+    """Print the per-file table and totals of a folder run; return the exit code."""
+    table = Table(title="Batch summary", title_justify="left")
+    table.add_column("#", justify="right")
+    table.add_column("File", overflow="fold")
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Chunks", justify="right")
+    table.add_column("Time", justify="right", no_wrap=True)
+    table.add_column("Details", overflow="fold")
+    number = 0
+    for outcome in summary.outcomes:
+        number += 1
+        result = outcome.result
+        if outcome.status is FileStatus.FAILED:
+            details = escape(outcome.error or "")
+        elif outcome.status is FileStatus.SKIPPED and result is not None:
+            details = f"already indexed as {_candidate_ids(result)}"
+        elif outcome.status is FileStatus.SUCCEEDED and result is not None:
+            verb = "new document" if result.status is IndexingStatus.INDEXED else "replaced"
+            details = f"{verb} {result.document_id}"
+        else:
+            details = "no changes were made"
+        table.add_row(
+            str(number),
+            escape(scan.relative(outcome.path)),
+            _STATUS_LABELS[outcome.status],
+            str(result.chunk_count) if result and outcome.status is FileStatus.SUCCEEDED else "",
+            f"{outcome.elapsed_seconds:.2f} s",
+            details,
+        )
+    if summary.interrupted_path is not None:
+        number += 1
+        table.add_row(
+            str(number), escape(scan.relative(summary.interrupted_path)), "interrupted", "", "",
+            "unfinished transaction rolled back",
+        )
+    for path in summary.not_processed:
+        number += 1
+        table.add_row(str(number), escape(scan.relative(path)), "not processed", "", "", "")
+    if number:
+        console.print()
+        console.print(table)
+
+    replaced = sum(
+        1
+        for o in summary.outcomes
+        if o.result is not None and o.result.status is IndexingStatus.REPLACED
+    )
+    succeeded = f"{summary.succeeded}"
+    if summary.succeeded:
+        succeeded += f" ({summary.succeeded - replaced} indexed, {replaced} replaced)"
+    totals = Table.grid(padding=(0, 2))
+    totals.add_column(style="bold")
+    totals.add_column()
+    totals.add_row("Succeeded", succeeded)
+    totals.add_row("Skipped", str(summary.skipped))
+    totals.add_row("Failed", str(summary.failed))
+    totals.add_row("Ignored", f"{summary.ignored_count} (not PDF/DOCX)")
+    not_processed = len(summary.not_processed) + (1 if summary.interrupted else 0)
+    if not_processed:
+        totals.add_row("Not processed", str(not_processed))
+    totals.add_row("Elapsed", f"{summary.elapsed_seconds:.2f} s")
+    console.print(totals)
+
+    if summary.interrupted:
+        console.print(
+            f"Interrupted during '{escape(scan.relative(summary.interrupted_path))}': any "
+            "unfinished database transaction was rolled back."
+        )
+        return EXIT_INTERRUPTED
+    if summary.cancelled:
+        remaining = len(summary.not_processed)
+        console.print(
+            f"Batch cancelled: the remaining {remaining} {plural(remaining, 'file')} "
+            f"{'was' if remaining == 1 else 'were'} not processed."
+        )
+        return EXIT_FAILED
+    return EXIT_FAILED if summary.failed else EXIT_OK
+
+
+def run_folder(
+    args: argparse.Namespace,
+    settings: ChunkSettings,
+    console: Console,
+    errors: Console,
+) -> int:
+    """Folder mode: discover the files and index each one."""
+    interactive = stdin_is_interactive()
+
+    def progress(message: str) -> None:
+        console.print(f"    [dim]{escape(message)}...[/dim]")
+
     try:
-        import ctypes
-        import msvcrt
+        scan = discover_documents(args.folder, recursive=args.recursive)
+        render_scan(console, scan)
+        if not scan.documents:
+            return EXIT_OK
 
-        handle = msvcrt.get_osfhandle(stdin.fileno())
-        mode = ctypes.c_uint32()
-        return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
-    except (AttributeError, OSError, ValueError):
-        return False
+        embedder = GeminiEmbedder(notify=progress)
+        with connect(autocommit=True) as conn:
+            service = IndexingService(PostgresDocumentRepository(conn), embedder)
+            files: Sequence[Path] = scan.documents
+            described = format_settings(settings.strategy, settings.chunk_size, settings.overlap)
+            console.print(
+                f"Indexing {len(files)} {plural(len(files), 'file')} with {described}.\n"
+            )
+            on_start, on_done = batch_callbacks(console, scan)
+            summary = FolderIndexer(service).run(
+                files,
+                settings,
+                on_duplicate=DuplicatePolicy(args.on_duplicate),
+                resolver=prompt_resolver(console) if interactive else None,
+                progress=progress,
+                on_file_start=on_start,
+                on_file_done=on_done,
+                ignored_count=len(scan.ignored),
+            )
+    except DocumentPipelineError as exc:
+        errors.print(f"[red]Error:[/red] {escape(str(exc))}")
+        return EXIT_FAILED
+    except KeyboardInterrupt:
+        errors.print("Interrupted. Any unfinished database transaction was rolled back.")
+        return EXIT_INTERRUPTED
+    return render_batch_summary(console, scan, summary)
 
+
+# --- Entry point -------------------------------------------------------------
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -307,6 +504,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     # soft_wrap: never break messages (paths, IDs) across lines; tables still fit.
     console = Console(highlight=False, soft_wrap=True)
     errors = Console(stderr=True, highlight=False, soft_wrap=True)
+
+    if args.folder is not None:
+        return run_folder(args, settings, console, errors)
+
     interactive = stdin_is_interactive()
 
     def progress(message: str) -> None:
