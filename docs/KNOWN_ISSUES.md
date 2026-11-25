@@ -146,7 +146,7 @@ They decide whether indexing real documents works at all on a free API key.
 
 Manual search test on a real public document: the *Python Reference Manual,
 Release 2.1.1* (`tests/tal/pymanual.pdf`, 79 pages with text, 192,545 extracted
-characters; not committed). The document was indexed with several setups,
+characters; committed with the local chunk-preview script `tests/tal/preview_chunks.py`). The document was indexed with several setups,
 and the same three queries were run after each indexing.
 
 | Setup | Chunks | Indexing time |
