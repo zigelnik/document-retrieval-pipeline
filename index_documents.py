@@ -6,6 +6,7 @@ Examples:
     python index_documents.py --file ./docs/example.docx --strategy sentence --on-duplicate replace
     python index_documents.py --folder ./docs --strategy paragraph
     python index_documents.py --folder ./docs --recursive --strategy overlap --chunk-size 1000 --overlap 200
+    python index_documents.py --folder ./docs --interactive
 
 Data flow: documents are extracted and chunked locally; each chunk's text is
 sent to Google's Gemini API to generate its embedding. The original files are
@@ -21,13 +22,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from rich.console import Console
 from rich.markup import escape
-from rich.prompt import Prompt
+from rich.prompt import Confirm, IntPrompt, Prompt
 from rich.table import Table
 
 from src.chunking import SPLIT_STRATEGIES
@@ -80,7 +82,9 @@ path, identical file bytes, or identical normalized extracted text.
 
 folder mode (--folder): only .pdf and .docx files are indexed; other files are
 counted as ignored. Each file is indexed independently in its own transaction,
-so one failed file does not stop the others.
+so one failed file does not stop the others. With --interactive, choose the
+files by number and one strategy and chunk settings for the whole batch;
+--strategy, --chunk-size, and --overlap then act as the prompt defaults.
 
 Data flow: chunk text is sent to Google's Gemini API to generate embeddings.
 """
@@ -125,10 +129,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--recursive", action="store_true", help="with --folder: include subfolders"
     )
     parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="with --folder: choose files, strategy, and chunk settings at prompts",
+    )
+    parser.add_argument(
         "--strategy",
         choices=SPLIT_STRATEGIES,
         default=None,
-        help="chunking strategy (required)",
+        help="chunking strategy (required, except with --interactive)",
     )
     parser.add_argument(
         "--chunk-size",
@@ -164,19 +173,31 @@ def build_parser() -> argparse.ArgumentParser:
 
 def parse_args(
     argv: Sequence[str] | None = None,
-) -> tuple[argparse.Namespace, ChunkSettings]:
-    """Parse and validate arguments. Exits with status 2 on invalid input."""
+) -> tuple[argparse.Namespace, ChunkSettings | None]:
+    """Parse and validate arguments. Exits with status 2 on invalid input.
+
+    Returns the arguments and the validated chunk settings. The settings are
+    ``None`` only in interactive folder mode without ``--strategy``, where
+    they are chosen at the prompts.
+    """
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.recursive and args.folder is None:
-        parser.error("--recursive can only be used with --folder")
+    if args.folder is None:
+        for flag, used in (("--recursive", args.recursive), ("--interactive", args.interactive)):
+            if used:
+                parser.error(f"{flag} can only be used with --folder")
     if args.replace_id is not None:
         if args.folder is not None:
             parser.error("--replace-id can only be used with --file")
         if args.on_duplicate != DuplicatePolicy.REPLACE.value:
             parser.error("--replace-id can only be used with --on-duplicate replace")
     if args.strategy is None:
-        parser.error("the following arguments are required: --strategy")
+        if args.interactive:
+            return args, None
+        parser.error(
+            "the following arguments are required: --strategy "
+            "(or use --folder with --interactive to choose it at a prompt)"
+        )
     try:
         settings = resolve_chunk_settings(args.strategy, args.chunk_size, args.overlap)
     except ChunkingValidationError as exc:
@@ -294,7 +315,7 @@ def _candidate_ids(result: IndexingResult) -> str:
     return ", ".join(str(c.document.id) for c in result.candidates)
 
 
-# --- Folder mode: discovery and batch output -------------
+# --- Folder mode: discovery, interactive selection, and batch output -------------
 
 
 def render_scan(console: Console, scan: FolderScan) -> None:
@@ -323,6 +344,140 @@ def render_scan(console: Console, scan: FolderScan) -> None:
             f"read and {'was' if count == 1 else 'were'} skipped: "
             + ", ".join(escape(scan.relative(p)) for p in scan.unreadable_folders)
         )
+
+
+def render_file_table(console: Console, scan: FolderScan) -> None:
+    """Print the discovered files as a numbered table for selection."""
+    table = Table(title="Discovered files", title_justify="left")
+    table.add_column("#", justify="right")
+    table.add_column("File", overflow="fold")
+    table.add_column("Type")
+    table.add_column("Size", justify="right", no_wrap=True)
+    for number, path in enumerate(scan.documents, start=1):
+        table.add_row(
+            str(number),
+            escape(scan.relative(path)),
+            path.suffix.lower().lstrip("."),
+            _file_size(path),
+        )
+    console.print(table)
+
+
+def _file_size(path: Path) -> str:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return "?"
+    return f"{size / 1024:.1f} KB" if size >= 1024 else f"{size} B"
+
+
+_SELECTION_TOKEN = re.compile(r"^(\d+)(?:-(\d+))?$")
+
+
+def parse_selection(text: str, count: int) -> list[int]:
+    """Parse a file selection like ``1,3,5-7`` or ``all`` into 0-based indexes.
+
+    Numbers are 1-based, separated by commas and/or spaces; ``a-b`` is an
+    inclusive range. The result is sorted and has no repeats.
+
+    Raises:
+        ValueError: With a message to show the user, if the text is invalid.
+    """
+    cleaned = text.strip().lower()
+    if cleaned in ("all", "*"):
+        return list(range(count))
+    tokens = [token for token in re.split(r"[\s,]+", cleaned) if token]
+    if not tokens:
+        raise ValueError("Enter at least one file number, or 'all'.")
+    chosen: set[int] = set()
+    for token in tokens:
+        match = _SELECTION_TOKEN.match(token)
+        if match is None:
+            raise ValueError(
+                f"'{token}' is not a file number or range. Use numbers like 1,3,5-7, or 'all'."
+            )
+        first = int(match.group(1))
+        last = int(match.group(2)) if match.group(2) else first
+        if first > last:
+            raise ValueError(f"Range '{token}' is backwards; write it as {last}-{first}.")
+        if first < 1 or last > count:
+            raise ValueError(f"'{token}' is out of range; choose numbers from 1 to {count}.")
+        chosen.update(range(first - 1, last))
+    return sorted(chosen)
+
+
+def prompt_chunk_settings(
+    console: Console, args: argparse.Namespace, defaults: ChunkSettings | None
+) -> ChunkSettings:
+    """Ask for one strategy and chunk settings until they are valid.
+
+    Defaults come from ``--strategy``/``--chunk-size``/``--overlap`` when given.
+
+    Raises:
+        EOFError: If input ends at a prompt.
+    """
+    while True:
+        strategy = Prompt.ask(
+            "Chunking strategy",
+            choices=list(SPLIT_STRATEGIES),
+            default=defaults.strategy if defaults else None,
+            console=console,
+        )
+        chunk_size = IntPrompt.ask(
+            "Chunk size in characters",
+            default=args.chunk_size if args.chunk_size is not None else DEFAULT_CHUNK_SIZE,
+            console=console,
+        )
+        overlap = None
+        if strategy == "overlap":
+            overlap = IntPrompt.ask(
+                "Overlap in characters (smaller than the chunk size)",
+                default=args.overlap if args.overlap is not None else DEFAULT_OVERLAP,
+                console=console,
+            )
+        try:
+            return resolve_chunk_settings(strategy, chunk_size, overlap)
+        except ChunkingValidationError as exc:
+            console.print(f"[red]{escape(str(exc))}[/red] Please choose again.")
+
+
+def choose_batch(
+    console: Console,
+    scan: FolderScan,
+    args: argparse.Namespace,
+    defaults: ChunkSettings | None,
+) -> tuple[list[Path], ChunkSettings] | None:
+    """Interactive mode: choose files, then one shared strategy and settings.
+
+    Returns the chosen files and settings, or ``None`` if the user declined
+    at the final confirmation or input ended.
+    """
+    render_file_table(console, scan)
+    count = len(scan.documents)
+    try:
+        while True:
+            answer = Prompt.ask(
+                "Files to index (numbers like 1,3,5-7, or 'all')",
+                default="all",
+                console=console,
+            )
+            try:
+                indexes = parse_selection(answer, count)
+                break
+            except ValueError as exc:
+                console.print(f"[red]{escape(str(exc))}[/red]")
+        files = [scan.documents[index] for index in indexes]
+        settings = prompt_chunk_settings(console, args, defaults)
+        described = format_settings(settings.strategy, settings.chunk_size, settings.overlap)
+        confirmed = Confirm.ask(
+            f"Index {len(files)} of {count} {plural(count, 'file')} with {described}? "
+            "Chunk text is sent to Google's Gemini API for embedding",
+            default=True,
+            console=console,
+        )
+    except EOFError:
+        return None
+    return (files, settings) if confirmed else None
 
 
 def _outcome_line(outcome: FileOutcome) -> str:
@@ -447,12 +602,18 @@ def render_batch_summary(console: Console, scan: FolderScan, summary: BatchSumma
 
 def run_folder(
     args: argparse.Namespace,
-    settings: ChunkSettings,
+    settings: ChunkSettings | None,
     console: Console,
     errors: Console,
 ) -> int:
-    """Folder mode: discover the files and index each one."""
+    """Folder mode: discover, optionally select interactively, and index each file."""
     interactive = stdin_is_interactive()
+    if args.interactive and not interactive:
+        errors.print(
+            "[red]Error:[/red] --interactive needs an interactive terminal to ask in. "
+            "Run without --interactive and give --strategy instead."
+        )
+        return EXIT_FAILED
 
     def progress(message: str) -> None:
         console.print(f"    [dim]{escape(message)}...[/dim]")
@@ -467,6 +628,13 @@ def run_folder(
         with connect(autocommit=True) as conn:
             service = IndexingService(PostgresDocumentRepository(conn), embedder)
             files: Sequence[Path] = scan.documents
+            if args.interactive:
+                chosen = choose_batch(console, scan, args, settings)
+                if chosen is None:
+                    console.print("Cancelled: no files were indexed.")
+                    return EXIT_FAILED
+                files, settings = chosen
+            assert settings is not None
             described = format_settings(settings.strategy, settings.chunk_size, settings.overlap)
             console.print(
                 f"Indexing {len(files)} {plural(len(files), 'file')} with {described}.\n"

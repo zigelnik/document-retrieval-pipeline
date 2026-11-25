@@ -330,8 +330,21 @@ def test_parse_folder_arguments() -> None:
     args, settings = index_documents.parse_args(
         ["--folder", "docs", "--recursive", "--strategy", "overlap", "--chunk-size", "500"]
     )
-    assert (args.folder, args.file, args.recursive) == ("docs", None, True)
+    assert (args.folder, args.file, args.recursive, args.interactive) == ("docs", None, True, False)
     assert settings == ChunkSettings("overlap", 500, 200)
+
+
+def test_parse_interactive_folder_without_strategy() -> None:
+    args, settings = index_documents.parse_args(["--folder", "docs", "--interactive"])
+    assert args.interactive is True
+    assert settings is None
+
+
+def test_parse_interactive_folder_validates_given_defaults() -> None:
+    _, settings = index_documents.parse_args(
+        ["--folder", "docs", "--interactive", "--strategy", "sentence", "--chunk-size", "700"]
+    )
+    assert settings == ChunkSettings("sentence", 700, 0)
 
 
 @pytest.mark.parametrize(
@@ -341,9 +354,12 @@ def test_parse_folder_arguments() -> None:
         (["--file", "a.pdf", "--folder", "d", "--strategy", "paragraph"], "not allowed with"),
         (["--file", "a.pdf", "--strategy", "paragraph", "--recursive"],
          "--recursive can only be used with --folder"),
+        (["--file", "a.pdf", "--interactive"], "--interactive can only be used with --folder"),
         (["--folder", "d"], "the following arguments are required: --strategy"),
         (["--folder", "d", "--strategy", "paragraph", "--on-duplicate", "replace",
           "--replace-id", str(uuid4())], "--replace-id can only be used with --file"),
+        (["--folder", "d", "--interactive", "--strategy", "paragraph", "--overlap", "50"],
+         "applies only to the 'overlap' strategy"),
     ],
 )
 def test_invalid_folder_arguments_exit_with_usage_error(
@@ -353,6 +369,45 @@ def test_invalid_folder_arguments_exit_with_usage_error(
         index_documents.parse_args(argv)
     assert exc_info.value.code == 2
     assert message in capsys.readouterr().err
+
+
+# --- Folder mode: selection parsing --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("all", [0, 1, 2, 3, 4]),
+        (" ALL ", [0, 1, 2, 3, 4]),
+        ("*", [0, 1, 2, 3, 4]),
+        ("1,3", [0, 2]),
+        ("3 1", [0, 2]),
+        ("2-4", [1, 2, 3]),
+        ("5, 1-2, 2", [0, 1, 4]),
+        ("3-3", [2]),
+    ],
+)
+def test_parse_selection(text: str, expected: list[int]) -> None:
+    assert index_documents.parse_selection(text, 5) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("", "at least one file number"),
+        (" , ", "at least one file number"),
+        ("0", "out of range; choose numbers from 1 to 5"),
+        ("6", "out of range"),
+        ("2-9", "out of range"),
+        ("4-2", "backwards; write it as 2-4"),
+        ("x", "'x' is not a file number"),
+        ("1;2", "not a file number"),
+        ("-1", "not a file number"),
+    ],
+)
+def test_parse_selection_rejects_invalid_text(text: str, message: str) -> None:
+    with pytest.raises(ValueError, match=re.escape(message)):
+        index_documents.parse_selection(text, 5)
 
 
 # --- Folder mode: main() with test doubles ------------------------------------------------
@@ -514,3 +569,123 @@ def test_main_folder_ctrl_c_prints_partial_summary_and_exits_130(
     assert "Interrupted during 'b.pdf': any unfinished database transaction was rolled back." in out
     assert re.search(r"Succeeded\s+1", out)
     assert [d.filename for d, _ in fake_runtime["store"].inserted] == ["a.docx"]
+
+
+# --- Folder mode: interactive selection -----------------------------------------------------
+
+
+def _scripted_prompts(monkeypatch: pytest.MonkeyPatch, answers: list) -> list[str]:
+    """Answer Prompt/IntPrompt/Confirm questions in order; return the prompts asked."""
+    asked: list[str] = []
+
+    def ask(prompt, **kwargs):
+        asked.append(str(prompt))
+        answer = answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    for prompt_class in (index_documents.Prompt, index_documents.IntPrompt,
+                         index_documents.Confirm):
+        monkeypatch.setattr(prompt_class, "ask", ask)
+    return asked
+
+
+@pytest.fixture
+def interactive_runtime(fake_runtime, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(index_documents, "stdin_is_interactive", lambda: True)
+    return fake_runtime
+
+
+def test_interactive_selects_subset_and_shared_settings(
+    interactive_runtime, folder, monkeypatch, capsys
+) -> None:
+    asked = _scripted_prompts(monkeypatch, ["2-3", "overlap", 500, 50, True])
+
+    code = index_documents.main(["--folder", str(folder), "--recursive", "--interactive"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Discovered files" in out
+    for name in ("a.docx", "b.pdf", "sub/c.docx"):
+        assert name in out
+    assert asked[0].startswith("Files to index")
+    assert asked[1] == "Chunking strategy"
+    assert asked[-1].startswith("Index 2 of 3 files with overlap, size 500, overlap 50?")
+    assert "Gemini" in asked[-1]
+    inserted = interactive_runtime["store"].inserted
+    assert [d.filename for d, _ in inserted] == ["b.pdf", "c.docx"]
+    assert {(d.split_strategy, d.chunk_size, d.overlap) for d, _ in inserted} == {
+        ("overlap", 500, 50)
+    }
+
+
+def test_interactive_reprompts_invalid_selection_and_settings(
+    interactive_runtime, folder, monkeypatch, capsys
+) -> None:
+    asked = _scripted_prompts(
+        monkeypatch,
+        ["7", "1", "overlap", 100, 100, "paragraph", 800, True],
+    )
+
+    code = index_documents.main(["--folder", str(folder), "--interactive"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "out of range; choose numbers from 1 to 2" in out
+    assert "overlap (100) must be smaller than chunk_size (100)" in out
+    assert asked.count("Chunking strategy") == 2
+    [(document, _)] = interactive_runtime["store"].inserted
+    assert (document.filename, document.split_strategy, document.chunk_size) == (
+        "a.docx", "paragraph", 800,
+    )
+
+
+def test_interactive_uses_cli_values_as_prompt_defaults(
+    interactive_runtime, folder, monkeypatch
+) -> None:
+    seen: dict[str, object] = {}
+
+    def ask(prompt, **kwargs):
+        seen[str(prompt).split(" (")[0]] = kwargs.get("default")
+        return kwargs.get("default")
+
+    for prompt_class in (index_documents.Prompt, index_documents.IntPrompt,
+                         index_documents.Confirm):
+        monkeypatch.setattr(prompt_class, "ask", ask)
+
+    code = index_documents.main(
+        ["--folder", str(folder), "--interactive", "--strategy", "overlap",
+         "--chunk-size", "600", "--overlap", "60"]
+    )
+
+    assert code == 0
+    assert seen["Files to index"] == "all"
+    assert seen["Chunking strategy"] == "overlap"
+    assert seen["Chunk size in characters"] == 600
+    assert seen["Overlap in characters"] == 60
+    assert {(d.chunk_size, d.overlap) for d, _ in interactive_runtime["store"].inserted} == {
+        (600, 60)
+    }
+
+
+@pytest.mark.parametrize("final_answer", [False, EOFError()])
+def test_interactive_declined_or_end_of_input_indexes_nothing(
+    interactive_runtime, folder, monkeypatch, capsys, final_answer
+) -> None:
+    _scripted_prompts(monkeypatch, ["all", "paragraph", 1000, final_answer])
+
+    code = index_documents.main(["--folder", str(folder), "--interactive"])
+
+    assert code == 1
+    assert "Cancelled: no files were indexed." in capsys.readouterr().out
+    assert interactive_runtime["store"].writes == 0
+    assert interactive_runtime["embedder"].calls == []
+
+
+def test_interactive_requires_a_terminal(fake_runtime, folder, capsys) -> None:
+    code = index_documents.main(["--folder", str(folder), "--interactive"])
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "--interactive needs an interactive terminal" in err
+    assert fake_runtime["connect_kwargs"] is None
