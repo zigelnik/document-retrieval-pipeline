@@ -4,7 +4,7 @@ This file tracks known issues in the current implementation: deliberate
 design decisions, accepted limitations, and items deferred to a later
 milestone. It is updated as milestones are completed.
 
-**Last updated:** Milestone 4 (semantic search).
+**Last updated:** Milestone 5 (document management, folder indexing, and terminal UX).
 
 ## Status key
 
@@ -97,7 +97,7 @@ They decide whether indexing real documents works at all on a free API key.
 | IDX-9 | **Exit codes:** 0 for indexed/replaced/skipped, 1 for errors and for cancel, 2 for invalid arguments, 130 for Ctrl+C. | A cancelled run is distinguishable from a skip in scripts. | Intended |
 | IDX-10 | **Elapsed time includes time spent at the interactive prompt.** | The reported duration can overstate processing time in `ask` mode. | Limitation |
 | IDX-11 | **Chunk `metadata` stores only `start_char`/`end_char`** (offsets into the cleaned extracted text). | Enough to locate a chunk in the extracted text; not in the original file. | Intended |
-| IDX-12 | **Database integration tests use the development database.** They only write documents under the pytest temporary directory and delete them after each test. | A test process killed mid-test can leave rows whose source path is under the pytest temp directory. | Limitation |
+| IDX-12 | **Database integration tests use the development database.** They only write documents under the pytest temporary directory and delete them after each test (the folder-indexing and deletion tests too). | A test process killed mid-test can leave rows whose source path is under the pytest temp directory. | Limitation |
 
 ## Search (`src/search_service.py`, `src/database.py`, `search.py`)
 
@@ -115,6 +115,32 @@ They decide whether indexing real documents works at all on a free API key.
 | SRCH-10 | **Search integration tests shadow the real tables with temporary copies** (`isolated_db_conn`), because search covers all chunks and the development database holds real documents. PostgreSQL resolves unqualified table names in `pg_temp` first. | Tests never read or change existing documents, and the empty-database case can be tested. | Intended |
 | SRCH-11 | **In terminals without UTF-8 output (legacy Windows console), result panels use ASCII borders** (`+---+`). | Cosmetic only. | Limitation |
 | SRCH-12 | **One integration test run (`pytest -m integration`) took 8m44s instead of about 5 s while developing M4,** and then passed. It did not happen again in five more runs, and no database lock wait was visible afterwards. The cause is unknown; an outside database session or a Docker networking stall are possibilities. The `isolated_db_conn` fixture now sets `lock_timeout = '10s'`, so a lock conflict there fails fast instead of hanging. | A slow run is possible but was not reproduced. | Limitation (unexplained) |
+
+## Folder indexing (`src/folder_indexing.py`, `index_documents.py --folder`)
+
+| ID | Issue | Impact | Status |
+|---|---|---|---|
+| FLD-1 | **A duplicate decision of `cancel` stops the whole batch.** The spec defines `cancel` for one file ("exits without changes") but not for a batch. In folder mode it stops processing: files already done stay stored, the rest are reported as *not processed*, exit 1. `skip` skips just the one file. | `--on-duplicate cancel` acts as "stop at the first duplicate"; answering `cancel` at the prompt (or end-of-input) aborts the batch cleanly. | Intended (interpretation of spec section 4) |
+| FLD-2 | **A Gemini quota error fails only the current file; the batch continues** (AGENTS: one failed file must not stop the others). After a per-minute failure the next file usually succeeds, because the minute has passed. With a used-up daily quota, every remaining file is still extracted locally and fails on its first embedding request; near the daily cap Gemini reports per-minute errors first (TEST-11), so each file can wait up to about a minute before failing. | A large batch run after the daily quota is gone takes longer to finish failing; no data is lost or partially written. Possible future fix: stop the batch on a daily-quota error and report the remaining files as not processed. | Limitation |
+| FLD-3 | **Every file with a `.pdf`/`.docx` extension is attempted**, including Office lock files (`~$report.docx`, created while Word has the file open) and other non-documents. | They fail individually as corrupt/unreadable files and are counted as failed (exit 1). | Limitation |
+| FLD-4 | **Symbolic links to folders are not followed with `--recursive`**, and a subfolder that cannot be listed is skipped with a warning. Symbolic links to files are indexed (under the resolved target path). | Prevents link cycles; linked folders must be indexed separately. | Intended |
+| FLD-5 | **One strategy and one set of chunk settings for the whole batch.** | Per-file settings need separate runs (or `--file`). | Intended (spec) |
+| FLD-6 | **Files in the same batch can be duplicates of each other.** The second one meets the record stored for the first and the duplicate policy applies (`ask` without a terminal fails it). | Expected behavior; the summary shows it as skipped/failed with the existing document ID. | Intended |
+| FLD-7 | **The folder scan is a snapshot.** Files added during the run are not indexed; a file removed after the scan fails with `File not found`. | Re-run to pick up new files (existing ones are then duplicates; use `--on-duplicate skip`). | Intended |
+| FLD-8 | **Per-file and total elapsed times include time spent at prompts** (duplicate and interactive prompts), as for single files (IDX-10). | Durations can overstate processing time in interactive runs. | Limitation |
+| FLD-9 | **Progress output is 3-4 lines per file** (stage lines plus the outcome), and still nothing is shown while one file's chunks are being embedded (TEST-6). | Long output for folders with hundreds of files; the summary table at the end collects the outcomes. | Limitation |
+| FLD-10 | **The interactive prompts (`--interactive`, the per-file duplicate prompt, and the delete confirmation) were verified with scripted Rich prompts in unit tests, not in a real console session.** The non-interactive paths were run for real against the development database. | A terminal-specific rendering problem would not be caught by the tests. | Limitation (manual console check recommended) |
+
+## Document management (`src/document_manager.py`, `manage_documents.py`)
+
+| ID | Issue | Impact | Status |
+|---|---|---|---|
+| MGT-1 | **Deletion needs an interactive confirmation or `--yes`.** The prompt defaults to *no*; without a terminal and without `--yes` nothing is deleted (exit 1), so automation never hangs. | Scripts must pass `--yes` explicitly. | Intended (spec) |
+| MGT-2 | **A declined or unconfirmable deletion exits 1,** like a cancelled indexing run (IDX-9). | Scripts can tell "deleted" from "not deleted". | Intended |
+| MGT-3 | **`--list` prints every document with no paging or filtering.** | Fine at the target scale (dozens to hundreds); very long lists need a pager. | Limitation |
+| MGT-4 | **The list stacks filename, path, and ID in one column** (and settings and timestamps one per line), so a row is 3+ lines tall. | Fits an 80-column terminal without cropping and never splits the ID; uses more vertical space than one line per document. | Intended |
+| MGT-5 | **Deleting a document does not touch the source file**, and the chunk count shown in the confirmation can change if the document is re-indexed before you answer; the final message reports the count actually deleted (the row is locked during the delete). | No surprise file deletions. | Intended |
+| MGT-6 | **Only one document can be deleted per command;** chunk-level deletion and delete-all are not supported. | Bulk clean-up needs one command per ID. | Intended (spec) |
 
 ## Milestone 4 manual test findings (real document)
 

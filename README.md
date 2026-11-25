@@ -4,11 +4,10 @@ A local, single-user Python CLI that indexes PDF/DOCX files, generates embedding
 with Google's `gemini-embedding-001`, stores them in PostgreSQL + pgvector, and
 performs semantic search.
 
-> **Status:** Milestones 0-4 (foundation, extraction/chunking, Gemini embedding
-> adapter, persistence and single-file indexing, semantic search). Document
-> management and folder indexing come in Milestone 5.
-> The full README, including usage examples and sample output, is written in
-> Milestone 6. See [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) and
+> **Status:** Milestones 0-5 (foundation, extraction/chunking, Gemini embedding
+> adapter, persistence and single-file indexing, semantic search, document
+> management and folder indexing). The full README, including an architecture
+> diagram and real sample output, is written in Milestone 6. See [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) and
 > [docs/ROADMAP.md](docs/ROADMAP.md).
 
 > **Data flow note:** This is not a fully local pipeline. Extracted document
@@ -63,6 +62,37 @@ documents match, select the one to replace with `--replace-id <UUID>`.
 See [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for every option, duplicate
 action, exit code, and error message.
 
+## Index a folder
+
+```bash
+python index_documents.py --folder ./docs --strategy paragraph
+python index_documents.py --folder ./docs --recursive --strategy overlap --chunk-size 1000 --overlap 200
+python index_documents.py --folder ./docs --interactive
+```
+
+Only `.pdf` and `.docx` files are indexed; other files are counted as ignored.
+`--recursive` includes subfolders. Every file goes through the same pipeline
+and duplicate handling as `--file`, one file at a time in its own database
+transaction, so one failed file does not stop the others. `--interactive`
+shows the discovered files, lets you pick them by number (`1,3,5-7` or
+`all`), and asks for one strategy and chunk settings for the whole batch.
+The run ends with a summary of succeeded, skipped, failed, and ignored files
+and the elapsed time; the exit code is 1 if any file failed.
+
+## Manage indexed documents
+
+```bash
+python manage_documents.py --list
+python manage_documents.py --delete <DOCUMENT_UUID>
+python manage_documents.py --delete <DOCUMENT_UUID> --yes
+```
+
+`--list` shows each document's ID, filename, source path, strategy and chunk
+settings, chunk count, and created/updated times. `--delete` shows the
+document and how many chunks will be deleted, then asks for confirmation
+(`--yes` skips the prompt for scripts). The chunks are deleted with the
+document by the database's foreign key cascade.
+
 ## Search
 
 ```bash
@@ -90,10 +120,11 @@ pytest -m "not integration" # unit tests only; no database or Gemini key needed
 pytest -m integration       # database integration tests; requires `docker compose up -d`
 ```
 
-Integration tests use the database configured by `POSTGRES_URL`. Indexing
-tests only create documents under the pytest temporary directory and delete
-them after each test; search tests run on private temporary copies of the
-tables, so they never read or change existing documents.
+Integration tests use the database configured by `POSTGRES_URL`. Indexing,
+folder-indexing, and deletion tests only create documents under the pytest
+temporary directory and delete them after each test; search and listing tests
+run on private temporary copies of the tables, so they never read or change
+existing documents.
 
 Unit tests never call the Gemini API; the embedding client is mocked. Optional
 live tests send a few short synthetic texts to the real Gemini API (uses API

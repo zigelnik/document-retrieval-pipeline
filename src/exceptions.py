@@ -18,7 +18,11 @@ class DatabaseConnectionError(DocumentPipelineError):
 
 
 class SourceFileNotFoundError(DocumentPipelineError):
-    """The input document path does not exist or is not a regular file."""
+    """The input path does not exist or is not the expected kind.
+
+    Raised for a document path that is not a regular file, and for a folder
+    path that does not exist, is not a folder, or cannot be listed.
+    """
 
 
 class UnsupportedFileTypeError(DocumentPipelineError):
