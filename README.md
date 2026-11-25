@@ -292,3 +292,169 @@ semantic matching rather than keyword overlap:
 
 The same nine checks run automatically in the opt-in live test
 `tests/test_search_live.py`.
+
+### Real output
+
+Captured from the commands above on a fresh database (Windows, 80-column
+terminal). It is unedited, except that the local project path is shown as `.`
+and trailing padding spaces are trimmed.
+
+```text
+$ python search.py --query "I typed the wrong password too many times and now I can't get in" --top-k 3
+3 results for "I typed the wrong password too many times and now I can't get in" (top-k 3; searched 12 chunks in 4 documents)
+
+#1  similarity 0.7134  it_security_policy.pdf, page 1
+    Document c8ed3db5-b0b0-4c02-8f83-b7ea8bdb79bd  |  chunk 1 (id 2)  |  strategy paragraph
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Account Lockout                                                             │
+│                                                                             │
+│ After five failed sign-in attempts the account is locked for 15 minutes.    │
+│ The service desk can unlock it sooner after verifying your identity.        │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+#2  similarity 0.6372  it_security_policy.pdf, page 1
+    Document c8ed3db5-b0b0-4c02-8f83-b7ea8bdb79bd  |  chunk 0 (id 1)  |  strategy paragraph
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Password Policy                                                             │
+│                                                                             │
+│ Passwords must be at least 14 characters long and are changed every         │
+│ 180 days. Reusing any of the last ten passwords is not allowed.             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+#3  similarity 0.5927  it_security_policy.pdf, page 1
+    Document c8ed3db5-b0b0-4c02-8f83-b7ea8bdb79bd  |  chunk 2 (id 3)  |  strategy paragraph
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Multi-factor Authentication                                                 │
+│                                                                             │
+│ All remote sign-ins require a one-time code from the authenticator app.     │
+│ Report a lost phone so the old device can be removed from your account.     │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+Elapsed 0.42 s. Similarity is 1 - cosine distance (higher is closer); results are the nearest chunks, not a guarantee of relevance.
+```
+
+The query shares almost no words with the answer ("wrong password too many
+times" vs. "five failed sign-in attempts … locked"), yet it ranks first with a
+clear gap to the next result.
+
+<details>
+<summary>Step 1: indexing the folder</summary>
+
+```text
+$ python index_documents.py --folder tests/fixtures/search_corpus --strategy paragraph --chunk-size 200
+Found 4 PDF/DOCX files in .\tests\fixtures\search_corpus (top level only).
+Indexing 4 files with paragraph, size 200.
+
+[1/4] it_security_policy.pdf
+    Extracting text from it_security_policy.pdf...
+    Generating embeddings for 3 chunks with gemini-embedding-001...
+    Saving to database...
+    indexed: 3 chunks, document c8ed3db5-b0b0-4c02-8f83-b7ea8bdb79bd (0.65 s)
+[2/4] office_facilities.docx
+    Extracting text from office_facilities.docx...
+    Generating embeddings for 3 chunks with gemini-embedding-001...
+    Saving to database...
+    indexed: 3 chunks, document 13bf0ed1-cd29-4814-9450-2c72fa706218 (0.40 s)
+[3/4] remote_work_guide.docx
+    Extracting text from remote_work_guide.docx...
+    Generating embeddings for 3 chunks with gemini-embedding-001...
+    Saving to database...
+    indexed: 3 chunks, document 360325b4-9ed8-4605-a3bb-ec5f2d4be421 (0.40 s)
+[4/4] travel_expense_policy.docx
+    Extracting text from travel_expense_policy.docx...
+    Generating embeddings for 3 chunks with gemini-embedding-001...
+    Saving to database...
+    indexed: 3 chunks, document d7d516b4-17d1-4a2e-86c1-cb8007b53c3c (0.38 s)
+
+Batch summary
+┌───┬─────────────────────┬───────────┬────────┬────────┬─────────────────────┐
+│ # │ File                │ Status    │ Chunks │   Time │ Details             │
+├───┼─────────────────────┼───────────┼────────┼────────┼─────────────────────┤
+│ 1 │ it_security_policy. │ succeeded │      3 │ 0.65 s │ new document        │
+│   │ pdf                 │           │        │        │ c8ed3db5-b0b0-4c02- │
+│   │                     │           │        │        │ 8f83-b7ea8bdb79bd   │
+│ 2 │ office_facilities.d │ succeeded │      3 │ 0.40 s │ new document        │
+│   │ ocx                 │           │        │        │ 13bf0ed1-cd29-4814- │
+│   │                     │           │        │        │ 9450-2c72fa706218   │
+│ 3 │ remote_work_guide.d │ succeeded │      3 │ 0.40 s │ new document        │
+│   │ ocx                 │           │        │        │ 360325b4-9ed8-4605- │
+│   │                     │           │        │        │ a3bb-ec5f2d4be421   │
+│ 4 │ travel_expense_poli │ succeeded │      3 │ 0.38 s │ new document        │
+│   │ cy.docx             │           │        │        │ d7d516b4-17d1-4a2e- │
+│   │                     │           │        │        │ 86c1-cb8007b53c3c   │
+└───┴─────────────────────┴───────────┴────────┴────────┴─────────────────────┘
+Succeeded  4 (4 indexed, 0 replaced)
+Skipped    0
+Failed     0
+Ignored    0 (not PDF/DOCX)
+Elapsed    1.83 s
+```
+
+</details>
+
+<details>
+<summary>Step 2: the other two searches (one with a filename filter)</summary>
+
+```text
+$ python search.py --query "How much can I spend on food while travelling?" --filename travel_expense_policy.docx --top-k 2
+2 results for "How much can I spend on food while travelling?" in 'travel_expense_policy.docx' (top-k 2; searched 3 chunks in 1 document)
+
+#1  similarity 0.6613  travel_expense_policy.docx
+    Document d7d516b4-17d1-4a2e-86c1-cb8007b53c3c  |  chunk 1 (id 11)  |  strategy paragraph
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Meal Allowance                                                              │
+│                                                                             │
+│ A daily meal allowance of 45 euros applies on travel days. Alcohol is never │
+│ reimbursed.                                                                 │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+#2  similarity 0.5845  travel_expense_policy.docx
+    Document d7d516b4-17d1-4a2e-86c1-cb8007b53c3c  |  chunk 0 (id 10)  |  strategy paragraph
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Booking Travel                                                              │
+│                                                                             │
+│ Book flights and hotels through the travel portal at least 14 days in       │
+│ advance. Economy class is required for flights under six hours.             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+Elapsed 0.41 s. Similarity is 1 - cosine distance (higher is closer); results are the nearest chunks, not a guarantee of relevance.
+```
+
+`"Where can I charge my electric car?"` (top-k 3) returned
+`office_facilities.docx` · *Parking* first (0.6408), then *Building Access*
+(0.5469) and `remote_work_guide.docx` · *Working from Home* (0.5426).
+
+</details>
+
+<details>
+<summary>Steps 3–5: duplicate skip, re-chunk with replace, delete</summary>
+
+```text
+$ python index_documents.py --file tests/fixtures/search_corpus/remote_work_guide.docx --strategy paragraph --chunk-size 200 --on-duplicate skip
+Extracting text from remote_work_guide.docx...
+Skipped 'remote_work_guide.docx': already indexed as 360325b4-9ed8-4605-a3bb-ec5f2d4be421. No changes were made.
+
+$ python index_documents.py --file tests/fixtures/search_corpus/remote_work_guide.docx --strategy sentence --chunk-size 300 --on-duplicate replace
+Extracting text from remote_work_guide.docx...
+Generating embeddings for 2 chunks with gemini-embedding-001...
+Saving to database...
+Status       replaced existing document
+File         remote_work_guide.docx
+Document ID  360325b4-9ed8-4605-a3bb-ec5f2d4be421
+Strategy     sentence
+Chunk size   300 characters
+Overlap      n/a
+Chunks       2
+Embeddings   2
+Elapsed      0.50 s
+
+$ python manage_documents.py --delete 360325b4-9ed8-4605-a3bb-ec5f2d4be421 --yes
+Deleted document 360325b4-9ed8-4605-a3bb-ec5f2d4be421 ('remote_work_guide.docx') and its 2 chunks.
+```
+
+The skip made no Gemini call. The replace kept the document ID and swapped
+its 3 `paragraph` chunks for 2 `sentence` chunks. `manage_documents.py --list`
+then showed 4 documents and 11 chunks before the delete, and 3 documents and
+9 chunks after it.
+
+</details>
