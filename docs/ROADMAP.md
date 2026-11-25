@@ -193,31 +193,31 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 
 ## Milestone 5 - Document management, folder indexing, and terminal UX
 
-**Status:** [ ] Not started
+**Status:** [x] Complete and verified
 
 **Goal:** Make the local tool convenient to use and maintain.
 
 ### Tasks
 
-- [ ] Implement `document_manager.py` and `manage_documents.py --list`.
-- [ ] Implement document deletion by UUID with confirmation and explicit `--yes` bypass.
-- [ ] Add `--folder` support to `index_documents.py`.
-- [ ] Add optional `--recursive` folder discovery.
-- [ ] Add `--interactive` mode using Rich: list files, choose files by number, select strategy, and set chunk configuration.
-- [ ] Process each file independently with per-file success/skipped/failed status.
-- [ ] Reuse the exact same indexing service used by single-file mode.
-- [ ] Add tests for list/delete and folder discovery/partial failure.
+- [x] Implement `document_manager.py` and `manage_documents.py --list`. (Repository methods `list_documents` / `get_document` / `delete_document` in `database.py`.)
+- [x] Implement document deletion by UUID with confirmation and explicit `--yes` bypass. (Without a terminal and without `--yes`, nothing is deleted; the prompt defaults to no.)
+- [x] Add `--folder` support to `index_documents.py`. (`--file` and `--folder` are mutually exclusive.)
+- [x] Add optional `--recursive` folder discovery. (`src/folder_indexing.py`; symbolic links to folders are not followed.)
+- [x] Add `--interactive` mode using Rich: list files, choose files by number, select strategy, and set chunk configuration. (Selection like `1,3,5-7` or `all`; final confirmation names the Gemini data flow.)
+- [x] Process each file independently with per-file success/skipped/failed status. (One transaction per file; a duplicate `cancel` stops the batch, see KNOWN_ISSUES FLD-1.)
+- [x] Reuse the exact same indexing service used by single-file mode. (`FolderIndexer` calls `IndexingService.index_file` for every file.)
+- [x] Add tests for list/delete and folder discovery/partial failure. (107 new tests: `test_document_manager.py`, `test_manage_documents_cli.py`, `test_folder_indexing.py`, `test_terminal.py`, and folder/interactive cases in `test_index_documents_cli.py`.)
 
 ### Acceptance criteria
 
-- [ ] `manage_documents.py --list` displays ID, filename, path, strategy, chunk count, and timestamps.
-- [ ] Delete requires confirmation unless `--yes` is passed.
-- [ ] Deleting a document deletes its chunks through the foreign key cascade.
-- [ ] Folder mode discovers only PDF/DOCX files and can optionally recurse.
-- [ ] Interactive mode allows a subset of files and one shared strategy/configuration to be selected.
-- [ ] Folder processing continues after an individual file failure.
-- [ ] Batch summary reports succeeded, skipped, failed, ignored, and elapsed time.
-- [ ] Single-file and folder modes use the same service and behavior.
+- [x] `manage_documents.py --list` displays ID, filename, path, strategy, chunk count, and timestamps. (Fits 80 columns without cropping; verified against the development database.)
+- [x] Delete requires confirmation unless `--yes` is passed. (Prompt unit-tested with scripted answers; the no-terminal refusal and `--yes` path were run for real.)
+- [x] Deleting a document deletes its chunks through the foreign key cascade. (Integration test on the real schema, plus a real CLI run on a disposable record: 3 chunks before, 0 after.)
+- [x] Folder mode discovers only PDF/DOCX files and can optionally recurse.
+- [x] Interactive mode allows a subset of files and one shared strategy/configuration to be selected. (Unit-tested with scripted Rich prompts; not run in a real console in this milestone, see KNOWN_ISSUES FLD-10.)
+- [x] Folder processing continues after an individual file failure. (Corrupt, empty, Gemini, and database failures each fail only their file; also run for real.)
+- [x] Batch summary reports succeeded, skipped, failed, ignored, and elapsed time.
+- [x] Single-file and folder modes use the same service and behavior.
 
 ### Agent prompt
 
