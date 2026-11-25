@@ -478,3 +478,22 @@ quota:
 ```bash
 RUN_LIVE_GEMINI_TESTS=1 pytest -m live_gemini   # PowerShell: $env:RUN_LIVE_GEMINI_TESTS="1"; pytest -m live_gemini
 ```
+
+---
+
+## Limitations
+
+- **No OCR.** Scanned or image-only PDFs are rejected with a clear message. DOCX headers, footers, text boxes and images are not extracted.
+- **No answer generation (RAG).** The tool returns the relevant chunks; it doesn't write answers with an LLM.
+- **Exact duplicates only.** Detection uses the path, file hash and text hash. Near-duplicates are not detected, and nothing is replaced automatically.
+- **One active strategy per source file.** Comparing strategies means re-indexing (replacing) the file.
+- **Gemini free-tier quota.** The free tier allows 100 embedded texts per minute and 1,000 per day; every chunk and every query counts. Per-minute limits are waited out automatically; a used-up daily quota fails with the reset time. A failed run still consumes quota for the batches already embedded.
+- **Retrieval quality depends on extraction.** Multi-column PDFs can interleave columns, typographic ligatures (`ﬁ`) are kept, and page numbers are PDF page positions, not printed page labels.
+- **Exact search only.** There is no ANN index, which is fine for the target of hundreds of documents.
+
+Future improvements: OCR, an embedding cache keyed by chunk hash (so retries
+reuse quota), an HNSW index once the dataset needs it, hybrid keyword + vector
+search with reranking, and embedding progress for large files.
+
+The full list, with impact and status for each item, is in
+[docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
