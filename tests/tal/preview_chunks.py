@@ -25,7 +25,7 @@ from src.extractors import extract_document  # noqa: E402
 
 DAILY_QUOTA = 1000  # Free tier: embedded texts per day.
 PER_MINUTE = 100  # Free tier: embedded texts per minute.
-SECONDS_PER_CHUNK = 0.57  # Observed on the free tier (KNOWN_ISSUES TEST-5).
+SECONDS_PER_CHUNK = 0.57  # Observed on the free tier (Milestone 4 indexing runs).
 
 
 def overlap_for(strategy: str, size: int, overlap: int | None) -> int:

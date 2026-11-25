@@ -538,7 +538,7 @@ document-retrieval-pipeline/
 │   │   └── search_corpus/       the four demo documents
 │   └── tal/preview_chunks.py    preview chunk counts locally, no API calls
 │
-└── docs/                        specification, roadmap, CLI reference, known issues
+└── docs/                        specification, roadmap, CLI reference
 ```
 
 | Document | What's in it |
@@ -546,7 +546,6 @@ document-retrieval-pipeline/
 | [PROJECT_SPEC.md](docs/PROJECT_SPEC.md) | Agreed requirements, schema, and design decisions |
 | [ROADMAP.md](docs/ROADMAP.md) | Milestones, acceptance criteria, and verification notes |
 | [CLI_REFERENCE.md](docs/CLI_REFERENCE.md) | Every option, exit code, and error message |
-| [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | Limitations and design trade-offs, with status |
 
 ---
 

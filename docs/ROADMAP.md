@@ -204,7 +204,7 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 - [x] Add `--folder` support to `index_documents.py`. (`--file` and `--folder` are mutually exclusive.)
 - [x] Add optional `--recursive` folder discovery. (`src/folder_indexing.py`; symbolic links to folders are not followed.)
 - [x] Add `--interactive` mode using Rich: list files, choose files by number, select strategy, and set chunk configuration. (Selection like `1,3,5-7` or `all`; final confirmation names the Gemini data flow.)
-- [x] Process each file independently with per-file success/skipped/failed status. (One transaction per file; a duplicate `cancel` stops the batch, see KNOWN_ISSUES FLD-1.)
+- [x] Process each file independently with per-file success/skipped/failed status. (One transaction per file; a duplicate `cancel` stops the remaining batch.)
 - [x] Reuse the exact same indexing service used by single-file mode. (`FolderIndexer` calls `IndexingService.index_file` for every file.)
 - [x] Add tests for list/delete and folder discovery/partial failure. (107 new tests: `test_document_manager.py`, `test_manage_documents_cli.py`, `test_folder_indexing.py`, `test_terminal.py`, and folder/interactive cases in `test_index_documents_cli.py`.)
 
@@ -214,7 +214,7 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 - [x] Delete requires confirmation unless `--yes` is passed. (Prompt unit-tested with scripted answers; the no-terminal refusal and `--yes` path were run for real.)
 - [x] Deleting a document deletes its chunks through the foreign key cascade. (Integration test on the real schema, plus a real CLI run on a disposable record: 3 chunks before, 0 after.)
 - [x] Folder mode discovers only PDF/DOCX files and can optionally recurse.
-- [x] Interactive mode allows a subset of files and one shared strategy/configuration to be selected. (Unit-tested with scripted Rich prompts; not run in a real console in this milestone, see KNOWN_ISSUES FLD-10.)
+- [x] Interactive mode allows a subset of files and one shared strategy/configuration to be selected. (Unit-tested with scripted Rich prompts; not run in a real console in this milestone.)
 - [x] Folder processing continues after an individual file failure. (Corrupt, empty, Gemini, and database failures each fail only their file; also run for real.)
 - [x] Batch summary reports succeeded, skipped, failed, ignored, and elapsed time.
 - [x] Single-file and folder modes use the same service and behavior.
@@ -242,7 +242,7 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 - [x] Capture real indexing and search output from synthetic/public documents. *(README demo run on a separate, empty `demo_retrieval` database: 4 files indexed (12 chunks), 3 searches each ranked the expected section first, then duplicate skip, re-chunk replace (ID kept, 3 → 2 chunks), and delete (2 chunks cascaded). 17 Gemini requests in total.)*
 - [x] Document limitations: no OCR, no RAG generation, no near-duplicate detection, one active strategy per source.
 - [x] Verify Docker volume persistence across container restart. *(`docker compose down` + `up -d --wait` recreated the container; document count and embedding checksum were identical.)*
-- [x] Review error messages and ensure tracebacks are not shown for expected user errors. *(18 cases run: missing/unsupported/empty files, invalid strategy/size/overlap, empty query, top-k 0/101, bad/unknown UUID, missing folder, DB unreachable, malformed URL, missing key, daily quota. All were one-line messages with exit 1 or 2 (0 for an empty DB), and none showed a traceback. New readability issue FLD-11 recorded.)*
+- [x] Review error messages and ensure tracebacks are not shown for expected user errors. *(18 cases run: missing/unsupported/empty files, invalid strategy/size/overlap, empty query, top-k 0/101, bad/unknown UUID, missing folder, DB unreachable, malformed URL, missing key, daily quota. All were one-line messages with exit 1 or 2 (0 for an empty DB), and none showed a traceback. One readability issue noted: the folder batch summary repeats long failure messages in full.)*
 - [x] Add a short project demo scenario using at least three documents and several known queries. *(README "Demo": 4 synthetic documents, 9 known-answer queries.)*
 
 ### Acceptance criteria
