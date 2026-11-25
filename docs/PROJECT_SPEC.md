@@ -375,7 +375,7 @@ Successful indexing output should show filename, strategy, chunk size, number of
 
 ```dotenv
 GEMINI_API_KEY=replace_me
-POSTGRES_URL=postgresql://document_app:change_me@localhost:5432/document_retrieval
+POSTGRES_URL=postgresql://document_app:change_me@127.0.0.1:5432/document_retrieval
 POSTGRES_USER=document_app
 POSTGRES_PASSWORD=change_me
 POSTGRES_DB=document_retrieval
@@ -422,7 +422,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-document_app}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./db/init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
@@ -436,7 +436,7 @@ volumes:
   postgres_data:
 ```
 
-Add `POSTGRES_PORT=5432` to `.env.example`. The official PostgreSQL image runs files in `/docker-entrypoint-initdb.d` only when the data directory is first initialized. Changing `db/init.sql` does not automatically migrate an existing named volume. For this small project, document that schema changes require a deliberate migration; deleting the volume with `docker compose down -v` is destructive and only appropriate for disposable development data.
+Add `POSTGRES_PORT=5432` to `.env.example`. The port is published on `127.0.0.1` only, so the database is not reachable from other machines; `POSTGRES_URL` therefore uses `127.0.0.1` rather than `localhost`, which may resolve to IPv6 `::1` first (on Windows a refused `::1` connection adds several seconds to every connection). The official PostgreSQL image runs files in `/docker-entrypoint-initdb.d` only when the data directory is first initialized. Changing `db/init.sql` does not automatically migrate an existing named volume. For this small project, document that schema changes require a deliberate migration; deleting the volume with `docker compose down -v` is destructive and only appropriate for disposable development data.
 
 When using `pgvector` with psycopg 3, register the vector adapter on each connection (or connection pool) before passing vectors to SQL.
 

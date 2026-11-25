@@ -227,32 +227,32 @@ Do not ask an agent to implement the entire roadmap in one prompt.
 
 ## Milestone 6 - Hardening, documentation, and release readiness
 
-**Status:** [ ] Not started
+**Status:** [x] Complete and verified
 
 **Goal:** Make the project reproducible, demonstrable, and safe to hand to a reviewer/client.
 
 ### Tasks
 
-- [ ] Run the complete unit test suite.
-- [ ] Run integration tests against the Docker Compose database.
-- [ ] Verify rollback/replacement behavior manually.
-- [ ] Verify no secrets are tracked or printed; inspect `git status` and tracked files.
-- [ ] Test from a clean environment using README instructions.
-- [ ] Write the English README with architecture diagram and all CLI examples.
-- [ ] Capture real indexing and search output from synthetic/public documents.
-- [ ] Document limitations: no OCR, no RAG generation, no near-duplicate detection, one active strategy per source.
-- [ ] Verify Docker volume persistence across container restart.
-- [ ] Review error messages and ensure tracebacks are not shown for expected user errors.
-- [ ] Add a short project demo scenario using at least three documents and several known queries.
+- [x] Run the complete unit test suite. *(515 passed.)*
+- [x] Run integration tests against the Docker Compose database. *(32 passed; 1 skipped: the opt-in live Gemini evaluation.)*
+- [x] Verify rollback/replacement behavior manually. *(A `replace` of a stored 241-chunk document whose embedding failed (invalid API key) left its ID, strategy, `updated_at`, chunk count, and chunk-text checksum unchanged. SQL-failure rollback is covered by integration tests.)*
+- [x] Verify no secrets are tracked or printed; inspect `git status` and tracked files. *(`.env` is ignored and absent from all history; no API keys or real passwords in history; no local absolute paths in tracked files. A wrong `POSTGRES_URL` error does not echo the URL or password.)*
+- [x] Test from a clean environment using README instructions. *(Fresh clone, new venv, `pip install -r requirements.txt`, `cp .env.example .env`: 515 unit tests passed; the placeholder key gives a clean configuration error.)*
+- [x] Write the English README with architecture diagram and all CLI examples.
+- [x] Capture real indexing and search output from synthetic/public documents. *(README demo run on a separate, empty `demo_retrieval` database: 4 files indexed (12 chunks), 3 searches each ranked the expected section first, then duplicate skip, re-chunk replace (ID kept, 3 → 2 chunks), and delete (2 chunks cascaded). 17 Gemini requests in total.)*
+- [x] Document limitations: no OCR, no RAG generation, no near-duplicate detection, one active strategy per source.
+- [x] Verify Docker volume persistence across container restart. *(`docker compose down` + `up -d --wait` recreated the container; document count and embedding checksum were identical.)*
+- [x] Review error messages and ensure tracebacks are not shown for expected user errors. *(18 cases run: missing/unsupported/empty files, invalid strategy/size/overlap, empty query, top-k 0/101, bad/unknown UUID, missing folder, DB unreachable, malformed URL, missing key, daily quota. All were one-line messages with exit 1 or 2 (0 for an empty DB), and none showed a traceback. New readability issue FLD-11 recorded.)*
+- [x] Add a short project demo scenario using at least three documents and several known queries. *(README "Demo": 4 synthetic documents, 9 known-answer queries.)*
 
 ### Acceptance criteria
 
-- [ ] A new user can install dependencies, configure `.env`, start the database, index, search, list, and delete using only the README.
-- [ ] All unit tests pass.
-- [ ] Integration tests pass when the database is available.
-- [ ] Actual sample output is included; no fabricated output.
-- [ ] No `.env`, API key, password, or local absolute path is committed.
-- [ ] All mandatory requirements from PROJECT_SPEC.md are met or explicitly disclosed as incomplete.
+- [x] A new user can install dependencies, configure `.env`, start the database, index, search, list, and delete using only the README. *(Install and configuration verified from a clean clone; index, search, list, and delete verified by running the README demo commands.)*
+- [x] All unit tests pass.
+- [x] Integration tests pass when the database is available.
+- [x] Actual sample output is included; no fabricated output.
+- [x] No `.env`, API key, password, or local absolute path is committed.
+- [x] All mandatory requirements from PROJECT_SPEC.md are met or explicitly disclosed as incomplete.
 
 ### Agent prompt
 
